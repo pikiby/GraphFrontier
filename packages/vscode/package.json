@@ -1,8 +1,8 @@
 {
   "name": "graphfrontier-vscode",
   "displayName": "GraphFrontier",
-  "description": "Interactive graph workspace for Markdown and codebase vaults with layout saving, pinning, subgraphs, local graph sidebar, and MCP.",
-  "version": "0.9.8",
+  "description": "Interactive graph workspace for Markdown vaults and codebases — automatic code links, multi-center gravity, pinning, subgraphs, styling, HTML export, and built-in MCP.",
+  "version": "0.9.9",
   "publisher": "pikiby",
   "license": "Elastic-2.0",
   "repository": {

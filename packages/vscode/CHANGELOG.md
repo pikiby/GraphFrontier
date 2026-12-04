@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.9.9
+
+- Synced the VS Code Marketplace & Open VSX listing with the updated GraphFrontier visual showcase, interactive animations, live browser demo link, and IDE command/settings guide.
+- Updated `cross-spawn` to `7.1.2` in the lockfile to resolve upstream security advisories and replaced `ui-sans-serif` with `--font-interface` fallback in canvas annotation styles.
+
 ## 0.9.8
 
 - Unified file model with optional non-Markdown vault links (code, config, documents), lazy workspace content indexing, and extension-based group filtering.
