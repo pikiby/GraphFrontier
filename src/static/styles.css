@@ -1947,11 +1947,7 @@ textarea.graphfrontier-inline-annotation-input {
   background: transparent;
   box-shadow: none;
   outline: none;
-  font-family:
-    ui-sans-serif,
-    -apple-system,
-    BlinkMacSystemFont,
-    sans-serif;
+  font-family: var(--font-interface, -apple-system, BlinkMacSystemFont, sans-serif);
   font-weight: 600;
   text-align: center;
   white-space: pre;

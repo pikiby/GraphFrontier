@@ -1,6 +1,6 @@
 {
   "name": "graphfrontier-standalone",
-  "version": "0.9.8",
+  "version": "0.9.9",
   "private": true,
   "description": "Standalone Node.js server and browser runtime for GraphFrontier",
   "license": "Elastic-2.0",
