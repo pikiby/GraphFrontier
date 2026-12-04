@@ -105,6 +105,14 @@ test('Delete list works like Delete group, without a confirmation dialog', async
   assert.deepEqual(requests.at(-1), { action: 'delete', listId: 'problems' });
 });
 
+test('Duplicate list appears in the row menu and dispatches duplicate', async (t) => {
+  const { el, requests } = setup(t);
+  const duplicate = openListMenu(t, el).items.find((item) => item.title === 'Duplicate list');
+  assert.equal(duplicate.icon, 'copy');
+  await duplicate.callback();
+  assert.deepEqual(requests.at(-1), { action: 'duplicate', listId: 'problems' });
+});
+
 test('dragging a list by its handle moves it into the target place', async (t) => {
   const { el, requests } = setup(t);
   const [problems, deploys, newRow] = el.children;
@@ -114,6 +122,54 @@ test('dragging a list by its handle moves it into the target place', async (t) =
   const event = { preventDefault() {} };
   deploys.events.dragstart(event);
   await problems.events.drop(event);
+  assert.deepEqual(requests.at(-1), { action: 'move', listId: 'deploys', position: 0 });
+});
+
+test('pointer dragging a list by its handle moves it while input stays editable', async (t) => {
+  const { el, requests } = setup(t);
+  const [problems, deploys] = el.children;
+  const docListeners = new Map();
+  const doc = {
+    body: { classList: { add() {}, remove() {} } },
+    addEventListener: (name, fn, capture = false) =>
+      docListeners.set(`${name}:${capture ? 1 : 0}`, fn),
+    removeEventListener: (name, fn, capture = false) => {
+      const key = `${name}:${capture ? 1 : 0}`;
+      if (docListeners.get(key) === fn) docListeners.delete(key);
+    },
+    defaultView: {
+      addEventListener() {},
+      removeEventListener() {},
+      getSelection: () => ({ removeAllRanges() {} }),
+      setTimeout: (fn) => fn(),
+    },
+  };
+  for (const [index, row] of el.children.entries()) {
+    Object.defineProperty(row, 'ownerDocument', { value: doc, configurable: true });
+    Object.defineProperty(row, 'parentElement', { value: el, configurable: true });
+    row.getBoundingClientRect = () => ({ top: index * 26, height: 22 });
+  }
+  let inputPrevented = false;
+  problems.events.mousedown({
+    button: 0,
+    target: problems.children[1].children[0],
+    clientX: 40,
+    clientY: 10,
+    preventDefault: () => (inputPrevented = true),
+  });
+  assert.equal(inputPrevented, false);
+  assert.equal(docListeners.size, 0);
+
+  deploys.events.mousedown({
+    button: 0,
+    target: deploys.children[0],
+    clientX: 4,
+    clientY: 36,
+    preventDefault() {},
+  });
+  docListeners.get('mousemove:0')({ clientX: 4, clientY: 6 });
+  docListeners.get('mouseup:0')({});
+  await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(requests.at(-1), { action: 'move', listId: 'deploys', position: 0 });
 });
 

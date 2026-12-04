@@ -116,9 +116,12 @@
   position: absolute;
   right: 8px;
   top: 8px;
-  width: 250px;
+  width: 266px;
+  max-width: calc(100% - 16px);
   max-height: calc(100% - 16px);
-  overflow: auto;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-gutter: stable;
   background: var(--background-secondary);
   border: 1px solid var(--background-modifier-border);
   border-radius: 10px;
@@ -200,13 +203,17 @@
   align-items: center;
   justify-content: space-between;
   gap: 6px;
+  min-width: 0;
   margin-bottom: 6px;
 }
 
 .graphfrontier-sidepanel-title {
+  min-width: 0;
   font-size: 12px;
   color: var(--text-normal);
   padding-right: 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
@@ -262,14 +269,15 @@
 
 .graphfrontier-sidepanel-row {
   display: grid;
-  grid-template-columns: 1fr auto;
+  grid-template-columns: minmax(0, 1fr) auto;
   gap: 8px;
   align-items: center;
+  min-width: 0;
   margin: 5px 0;
 }
 
 .graphfrontier-sidepanel-row.is-slider {
-  grid-template-columns: 1fr 90px 44px;
+  grid-template-columns: minmax(0, 1fr) 90px 44px;
 }
 
 .graphfrontier-sidepanel-section {
@@ -426,8 +434,10 @@
 }
 
 .graphfrontier-sidepanel-label {
+  min-width: 0;
   font-size: 11px;
   color: var(--text-muted);
+  overflow-wrap: anywhere;
 }
 
 .graphfrontier-sidepanel-select {
@@ -603,6 +613,7 @@
 /* Layout rows: a click selects the layout; the active one is outlined in the accent color. */
 .graphfrontier-layout-row input.graphfrontier-group-query[readonly] {
   cursor: pointer;
+  user-select: none;
 }
 
 .graphfrontier-sidepanel .graphfrontier-layout-row.is-active input.graphfrontier-group-query {
@@ -714,6 +725,7 @@
 }
 
 .graphfrontier-group-row {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -733,7 +745,36 @@
 }
 
 .graphfrontier-group-row.is-dragging {
-  opacity: 0.6;
+  opacity: 0.45;
+}
+
+.graphfrontier-group-row.is-drop-before::before,
+.graphfrontier-group-row.is-drop-after::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--interactive-accent);
+  pointer-events: none;
+}
+
+.graphfrontier-group-row.is-drop-before::before {
+  top: -3px;
+}
+
+.graphfrontier-group-row.is-drop-after::after {
+  bottom: -3px;
+}
+
+body.graphfrontier-row-dragging,
+body.graphfrontier-row-dragging .graphfrontier-group-drag,
+body.graphfrontier-row-dragging .graphfrontier-layout-row input.graphfrontier-group-query[readonly],
+body.graphfrontier-row-dragging .graphfrontier-group-row,
+body.graphfrontier-row-dragging .graphfrontier-group-row * {
+  cursor: grabbing;
+  user-select: none;
 }
 
 .graphfrontier-group-drag {
@@ -778,6 +819,7 @@
 
 .graphfrontier-sidepanel .graphfrontier-group-query-wrap input.graphfrontier-group-query {
   padding-right: 22px;
+  text-overflow: ellipsis;
 }
 
 .graphfrontier-group-row.is-property-layout .graphfrontier-group-query {
@@ -1256,6 +1298,11 @@ input[type='color'].graphfrontier-group-color-input:focus-visible {
   overflow: hidden;
 }
 
+.graphfrontier-input-menu-controls .graphfrontier-input-menu-bulk.is-disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
 .graphfrontier-input-menu-bulk .graphfrontier-input-menu-main {
   overflow: hidden;
   white-space: nowrap;
@@ -1268,7 +1315,50 @@ input[type='color'].graphfrontier-group-color-input:focus-visible {
 }
 
 .graphfrontier-input-menu-check-item .graphfrontier-input-menu-main {
+  flex: 1 1 auto;
   min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.graphfrontier-input-menu-check-item .graphfrontier-input-menu-count {
+  margin-left: 0;
+}
+
+.graphfrontier-input-menu button.graphfrontier-input-menu-only {
+  width: 46px;
+  min-width: 46px;
+  height: 22px;
+  min-height: 22px;
+  margin: 0;
+  padding: 0 6px;
+  box-sizing: border-box;
+  border: 1px solid var(--text-muted);
+  border-radius: 6px;
+  background: var(--background-modifier-form-field);
+  color: var(--text-normal);
+  box-shadow: none;
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+  display: none;
+}
+
+.graphfrontier-input-menu button.graphfrontier-input-menu-only:hover {
+  background: var(--background-modifier-hover);
+  color: var(--text-normal);
+  border-color: var(--interactive-accent);
+}
+
+.graphfrontier-input-menu
+  .graphfrontier-input-menu-check-item:hover
+  button.graphfrontier-input-menu-only {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .graphfrontier-sidepanel button.graphfrontier-group-settings {
@@ -1326,8 +1416,13 @@ input[type='color'].graphfrontier-group-color-input:focus-visible {
 
 /* Hidden groups stay editable but read as switched off. */
 .graphfrontier-group-row.is-hidden .graphfrontier-group-query,
-.graphfrontier-group-row.is-hidden .graphfrontier-group-settings {
+.graphfrontier-group-row.is-hidden .graphfrontier-group-settings,
+.graphfrontier-find-row.is-hidden .graphfrontier-find-input {
   opacity: 0.45;
+}
+
+.graphfrontier-find-row.is-hidden .graphfrontier-group-visibility {
+  color: var(--text-normal);
 }
 
 .graphfrontier-node-list {
@@ -1730,15 +1825,50 @@ textarea.graphfrontier-clipboard-input {
 }
 
 .graphfrontier-file-types-header {
+  display: flex;
+  align-items: center;
+  gap: 4px;
   margin: 8px 0 4px;
 }
 
-.graphfrontier-other-files-details .graphfrontier-find-row {
+.graphfrontier-file-types-header:first-child {
   margin-top: 0;
 }
 
-.graphfrontier-other-files-details.is-muted {
-  opacity: 0.55;
+.graphfrontier-code-links-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: 4px;
+  font-size: 11px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.graphfrontier-code-links-status[hidden] {
+  display: none;
+}
+
+.graphfrontier-inline-spinner {
+  width: 12px;
+  height: 12px;
+  border: 1.5px solid var(--background-modifier-border);
+  border-top-color: var(--interactive-accent);
+  border-radius: 50%;
+  animation: graphfrontier-spin 0.75s linear infinite;
+}
+
+@keyframes graphfrontier-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .graphfrontier-inline-spinner {
+    animation: none;
+    opacity: 0.7;
+  }
 }
 
 .graphfrontier-canvas.is-annotation-hover {
@@ -1764,6 +1894,7 @@ textarea.graphfrontier-clipboard-input {
   max-width: calc(100% - 16px);
   max-height: calc(100% - 16px);
   overflow-y: auto;
+  scrollbar-gutter: auto;
   box-shadow: var(--shadow-l);
   z-index: 9;
 }

@@ -3,6 +3,8 @@ const matchCaches = new WeakMap();
 const emptyTargets = new Map();
 const REPULSION_RADIUS = 1000;
 const GRAVITY_CORE_RADIUS = 45;
+const MAX_GRAVITY_STRENGTH = 500;
+const MAX_GRAVITY_REPULSION = 100;
 
 function normalizeDarkEnergy(items, parseQuery) {
   const ids = new Set();
@@ -23,8 +25,12 @@ function normalizeDarkEnergy(items, parseQuery) {
             .trim()
             .replace(/^Dark energy$/, 'Gravity node') || 'Gravity node',
         queries: [...new Set(queries.map((query) => query.trim()))],
-        strength: Number.isFinite(item.strength) ? Math.max(0, Math.min(100, item.strength)) : 10,
-        repulsion: Number.isFinite(item.repulsion) ? Math.max(0, Math.min(100, item.repulsion)) : 0,
+        strength: Number.isFinite(item.strength)
+          ? Math.max(0, Math.min(MAX_GRAVITY_STRENGTH, item.strength))
+          : 10,
+        repulsion: Number.isFinite(item.repulsion)
+          ? Math.max(0, Math.min(MAX_GRAVITY_REPULSION, item.repulsion))
+          : 0,
         x: Number.isFinite(item.x) ? item.x : 0,
         y: Number.isFinite(item.y) ? item.y : 0,
       },
@@ -74,12 +80,12 @@ function getDarkEnergyTargets(view) {
   return targets;
 }
 
-function applyDarkEnergyForce(view, node, accel, targets) {
+function applyDarkEnergyForce(view, node, accel, targets, nodeX = node.x, nodeY = node.y) {
   for (const { item, matches } of targets.get(node.id) || []) {
     const center = view.nodeById.get(item.id);
     if (!center) continue;
-    const dx = center.x - node.x;
-    const dy = center.y - node.y;
+    const dx = center.x - nodeX;
+    const dy = center.y - nodeY;
     const distance = Math.hypot(dx, dy);
     let ux;
     let uy;
@@ -98,11 +104,16 @@ function applyDarkEnergyForce(view, node, accel, targets) {
     let force;
     if (matches) {
       if (item.strength <= 0) continue;
+      const strengthCapScale = Math.max(1, item.strength / 100);
       if (distance >= GRAVITY_CORE_RADIUS) {
-        force = Math.min(1.6, (distance - GRAVITY_CORE_RADIUS) * item.strength * 0.00015) / 2;
+        force =
+          Math.min(
+            1.6 * strengthCapScale,
+            (distance - GRAVITY_CORE_RADIUS) * item.strength * 0.00015
+          ) / 2;
       } else {
         const u = 1 - distance / GRAVITY_CORE_RADIUS;
-        force = -Math.min(0.8, (0.04 + item.strength * 0.004) * u * u);
+        force = -Math.min(0.8 * strengthCapScale, (0.04 + item.strength * 0.004) * u * u);
       }
     } else {
       force = -0.002 * item.repulsion * Math.max(0, 1 - distance / REPULSION_RADIUS) ** 2;
@@ -115,6 +126,8 @@ function applyDarkEnergyForce(view, node, accel, targets) {
 export {
   PREFIX,
   GRAVITY_CORE_RADIUS,
+  MAX_GRAVITY_STRENGTH,
+  MAX_GRAVITY_REPULSION,
   normalizeDarkEnergy,
   darkEnergyNodes,
   getDarkEnergyTargets,

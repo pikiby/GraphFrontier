@@ -104,6 +104,12 @@ class NodeListsTab {
         .setIcon('palette')
         .onClick(() => this.createGroup(list))
     );
+    menu.addItem((item) =>
+      item
+        .setTitle('Duplicate list')
+        .setIcon('copy')
+        .onClick(() => this.update({ action: 'duplicate', listId: list.id }))
+    );
     menu.addSeparator();
     menu.addItem((item) =>
       item

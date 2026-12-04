@@ -189,7 +189,6 @@ function getNodeColor(plugin, node, groupColor) {
   return (
     getNodeVisualOverride(plugin, node.id, 'node_color') ??
     groupColor ??
-    (node.meta?.isAttachment ? plugin.getSettings().attachment_node_color : null) ??
     getNodeVisualSetting(plugin, node.id, 'node_color')
   );
 }

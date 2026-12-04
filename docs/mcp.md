@@ -45,41 +45,42 @@ group's additional overrides. These operations use the same local bridge.
 Start with `list_views`. Use an explicit `viewId` from its result. Saved layouts
 are shared plugin state, not independent layouts per tab.
 
-| MCP tool               | Internal API method        | Purpose                                                                                   |
-| ---------------------- | -------------------------- | ----------------------------------------------------------------------------------------- |
-| `list_views`           | `listViews()`              | Vault identity and open graphs                                                            |
-| `get_state`            | `getState(args)`           | Layout, counts, camera and context token                                                  |
-| `get_selection`        | `getSelection(args)`       | Explicit selection, separately from search focus                                          |
-| `get_graph`            | `getGraph(args)`           | Bounded pages of nodes or links, no note content                                          |
-| `select_nodes`         | `selectNodes(args)`        | Replace selection; empty `nodeIds` clears it                                              |
-| `frame_nodes`          | `frameNodes(args)`         | Frame selected IDs without moving the nodes                                               |
-| `get_configuration`    | `getConfiguration(args)`   | All global settings, rules, gravity nodes, hotkeys, UI state                              |
-| `update_settings`      | `updateSettings(args)`     | Patch any global setting: physics, appearance, attachments, autosave, modifiers           |
-| `get_node_settings`    | `getNodeSettings(args)`    | Individual overrides and effective settings, pins and force                               |
-| `update_node_settings` | `updateNodeSettings(args)` | Individual colors, aura, sizes, labels, link color and strong pull; reset overrides       |
-| `edit_rules`           | `editRules(args)`          | Add/update/remove/replace/clear groups, blacklist and whitelist                           |
-| `search_nodes`         | `searchNodes(args)`        | Find nodes using existing typed-query matching without changing the UI                    |
-| `set_search`           | `setSearch(args)`          | Set/clear Search, choose find/filter, toggle linked highlighting                          |
-| `highlight_nodes`      | `highlightNodes(args)`     | Highlight explicit IDs and optionally their neighbors                                     |
-| `set_visible_nodes`    | `setVisibleNodes(args)`    | Exact node subset with its internal links; null clears it                                 |
-| `set_camera`           | `setCamera(args)`          | Exact position/zoom or fit; restores a previously read camera                             |
-| `move_nodes`           | `moveNodes(args)`          | Explicit coordinates with keep/exact/grid/none pin behavior                               |
-| `pin_nodes`            | `pinNodes(args)`           | Pin/grid/unpin explicit/all nodes, or pin/grid/orbit/unpin linked nodes and attachments   |
-| `gravity_nodes`        | `gravityNodes(args)`       | Create, update or delete gravity nodes; typed queries, attraction and repulsion           |
-| `subgraph_nodes`       | `subgraphNodes(args)`      | Layout-only containers: create, rename, open an independent pane, Ungroup                 |
-| `list_layouts`         | `listLayouts(args)`        | Saved layout names and current layout                                                     |
-| `create_layout`        | `createLayout(args)`       | Create from current graph or saved source; optionally activate                            |
-| `save_layout`          | `saveLayout(args)`         | Save current state; back up an existing destination first                                 |
-| `load_layout`          | `loadLayout(args)`         | Switch/reload settings, positions, search, subset and camera                              |
-| `delete_layout`        | `deleteLayout(args)`       | Back up and delete; retain at least one readable layout                                   |
-| `backup_layout`        | `backupLayout(args)`       | Copy a saved layout; ensure=true reuses an identical backup                               |
-| `list_backups`         | `listBackups(args)`        | Paginated backup IDs, original names and dates                                            |
-| `restore_layout`       | `restoreLayout(args)`      | Restore a backup to its original or a new layout; optionally activate                     |
-| `get_export_locations` | `getExportLocations(args)` | Return vault name and vaultRelative=true; home and desktop are null                       |
-| `export_html`          | `exportHtml(args)`         | Static interactive HTML, optional exact node subset and note previews                     |
-| `graph_action`         | `graphAction(args)`        | Open/refresh, pause/resume, align pins, select linked, arm box selection, clear selection |
-| `update_ui`            | `updateUi(args)`           | Panel visibility, collapsed sections and command hotkeys                                  |
-| `node_action`          | `nodeAction(args)`         | Copy names/paths/links; open note/path/URL/local graph; quick preview                     |
+| MCP tool               | Internal API method        | Purpose                                                                                         |
+| ---------------------- | -------------------------- | ----------------------------------------------------------------------------------------------- |
+| `list_views`           | `listViews()`              | Vault identity and open graphs                                                                  |
+| `get_state`            | `getState(args)`           | Layout, counts, camera and context token                                                        |
+| `get_selection`        | `getSelection(args)`       | Explicit selection, separately from search focus                                                |
+| `get_graph`            | `getGraph(args)`           | Bounded pages of nodes or links, no note content                                                |
+| `select_nodes`         | `selectNodes(args)`        | Replace selection; empty `nodeIds` clears it                                                    |
+| `frame_nodes`          | `frameNodes(args)`         | Frame selected IDs without moving the nodes                                                     |
+| `get_configuration`    | `getConfiguration(args)`   | All global settings, rules, gravity nodes, hotkeys, UI state                                    |
+| `update_settings`      | `updateSettings(args)`     | Patch any global setting: physics, appearance, attachments, code links, autosave, modifiers     |
+| `get_code_links`       | `getCodeLinks(args)`       | Lazily index non-Markdown code/config dependencies and return filtered links, summary & symbols |
+| `get_node_settings`    | `getNodeSettings(args)`    | Individual overrides and effective settings, pins and force                                     |
+| `update_node_settings` | `updateNodeSettings(args)` | Individual colors, aura, sizes, labels, link color and strong pull; reset overrides             |
+| `edit_rules`           | `editRules(args)`          | Add/update/remove/replace/clear groups, blacklist and whitelist                                 |
+| `search_nodes`         | `searchNodes(args)`        | Find nodes using existing typed-query matching without changing the UI                          |
+| `set_search`           | `setSearch(args)`          | Set/clear Search, choose find/filter, toggle linked highlighting                                |
+| `highlight_nodes`      | `highlightNodes(args)`     | Highlight explicit IDs and optionally their neighbors                                           |
+| `set_visible_nodes`    | `setVisibleNodes(args)`    | Exact node subset with its internal links; null clears it                                       |
+| `set_camera`           | `setCamera(args)`          | Exact position/zoom or fit; restores a previously read camera                                   |
+| `move_nodes`           | `moveNodes(args)`          | Explicit coordinates with keep/exact/grid/none pin behavior                                     |
+| `pin_nodes`            | `pinNodes(args)`           | Pin/grid/unpin explicit/all nodes, or pin/grid/orbit/unpin linked nodes and attachments         |
+| `gravity_nodes`        | `gravityNodes(args)`       | Create, update or delete gravity nodes; typed queries, attraction and repulsion                 |
+| `subgraph_nodes`       | `subgraphNodes(args)`      | Layout-only containers: create, rename, open an independent pane, Ungroup                       |
+| `list_layouts`         | `listLayouts(args)`        | Saved layout names and current layout                                                           |
+| `create_layout`        | `createLayout(args)`       | Create from current graph or saved source; optionally activate                                  |
+| `save_layout`          | `saveLayout(args)`         | Save current state; back up an existing destination first                                       |
+| `load_layout`          | `loadLayout(args)`         | Switch/reload settings, positions, search, subset and camera                                    |
+| `delete_layout`        | `deleteLayout(args)`       | Back up and delete; retain at least one readable layout                                         |
+| `backup_layout`        | `backupLayout(args)`       | Copy a saved layout; ensure=true reuses an identical backup                                     |
+| `list_backups`         | `listBackups(args)`        | Paginated backup IDs, original names and dates                                                  |
+| `restore_layout`       | `restoreLayout(args)`      | Restore a backup to its original or a new layout; optionally activate                           |
+| `get_export_locations` | `getExportLocations(args)` | Return vault name and vaultRelative=true; home and desktop are null                             |
+| `export_html`          | `exportHtml(args)`         | Static interactive HTML, optional exact node subset and note previews                           |
+| `graph_action`         | `graphAction(args)`        | Open/refresh, pause/resume, align pins, select linked, arm box selection, clear selection       |
+| `update_ui`            | `updateUi(args)`           | Panel visibility, collapsed sections and command hotkeys                                        |
+| `node_action`          | `nodeAction(args)`         | Copy names/paths/links; open note/path/URL/local graph; quick preview                           |
 
 These methods are available on the plugin instance's `api` property while it is
 loaded. MCP and internal consumers call the same implementation.
@@ -138,7 +139,9 @@ rebuilding the graph or creating/removing gravity nodes. A CLI error after a
 write is not proof that nothing happened: inspect the destination before retrying.
 
 This is graph control, not arbitrary JavaScript execution or a generic note
-editor. Native Obsidian/third-party menu actions such as bookmarking, merging
+editor.
+
+`get_code_links` lazily indexes active non-Markdown source, markup, config, and plain-text files in `data.json` (`mtime` + `size`, compact `"mtime:size"` strings for files with no references, zero reads for unchanged files; Obsidian uses its built-in cache for Markdown) and returns filtered dependency edges and summary counts. Use `update_settings` (`file_types`, `self_links` including optional `hidden: true`, `link_groups` array of `{ extensions, hidden? }` explicit cross-format bridges, `hide_orphans`) to control displayed file formats, same-extension `File links`, and `Cross-type link groups` on the canvas while keeping manual `edit_links` intact. Native Obsidian/third-party menu actions such as bookmarking, merging
 notes and deleting vault files are **not** exposed. The MCP switch is not exposed either. Those stay in the local settings page. Blacklist
 and whitelist are visual filters, not access control: `visibleOnly: false`
 exposes hidden metadata, and explicit node IDs may be edited even when
@@ -146,7 +149,7 @@ hidden. Selection/frame still require visible IDs.
 
 ### Rules, Search and Selection
 
-Queries use `name:`, `path:`, `file:`, `tag:`, `line:`, `section:` or `[property]:`.
+Queries use `name:`, `path:`, `file:`, `ext:`, `tag:`, `list:`, `line:`, `section:` or `[property]:`.
 Bare text is rejected rather than reinterpreted. In `edit_rules`, choose
 `list: "groups" | "blacklist" | "whitelist"` and `action`. Add/replace needs
 complete queries; groups additionally need colors. Update accepts partial rows
@@ -269,8 +272,10 @@ copies that saved file instead.
 
 Backups are stored in `layouts/backups/`, not among selectable layouts. A backup
 envelope preserves the original saved JSON text, layout name and timestamp.
-The ID returned by `backup_layout` is accepted by `restore_layout`. Backups are
-not silently removed. `ensure: true` reuses a byte-identical existing copy; a
+The ID returned by `backup_layout` is accepted by `restore_layout`. `delete_layout`
+and `restore_layout` preserve backups, while `layouts/backups/` automatically retains
+up to 5 newest snapshots per layout (and 20 total across all layouts) so automated MCP
+saves do not grow without bound. `ensure: true` reuses a byte-identical existing copy; a
 changed file receives a new backup. This operation backs up the **saved file**,
 not unsaved UI changes; create a new layout first to preserve current edits.
 

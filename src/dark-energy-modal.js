@@ -1,4 +1,5 @@
 import { Modal, Notice } from 'obsidian';
+import { MAX_GRAVITY_REPULSION, MAX_GRAVITY_STRENGTH } from './dark-energy.js';
 
 class DarkEnergyModal extends Modal {
   constructor(view, initial, onSave, options = {}) {
@@ -73,8 +74,19 @@ class DarkEnergyModal extends Modal {
       input.setAttribute('aria-label', 'Gravity node query');
       inputs.push(input);
       let prefix = view.getSearchInputPrefix(input.value);
-      const suggest = () => {
-        const showTypes = !prefix || input.selectionStart < prefix.length;
+      let sourceChosen = false;
+      const suggest = (allowTypesMenu = true) => {
+        const parsed = view.parseDropdownQuery(input.value, {
+          allowName: true,
+          implicitSource: '',
+        });
+        const showTypes =
+          !prefix ||
+          input.selectionStart < prefix.length ||
+          (allowTypesMenu &&
+            !parsed.query &&
+            !['list', 'ext'].includes(parsed.source) &&
+            !sourceChosen);
         const pack = showTypes
           ? {
               items: view.getQueryTypeSuggestions('', { allowName: true }),
@@ -90,6 +102,16 @@ class DarkEnergyModal extends Modal {
             prefix = view.getSearchInputPrefix(input.value);
             input.setSelectionRange(input.value.length, input.value.length);
             emitLive();
+            if (suggestion?.kind === 'source' && !suffix) {
+              sourceChosen = true;
+              const schedule = view.contentEl?.win?.setTimeout || setTimeout;
+              schedule(() => {
+                if (inputs.includes(input)) {
+                  input.focus?.();
+                  suggest(false);
+                }
+              }, 0);
+            }
           },
           { title: pack.menuTitle || '' }
         );
@@ -98,10 +120,14 @@ class DarkEnergyModal extends Modal {
       input.addEventListener('input', () => {
         input.value = view.normalizeSearchInput(input.value, prefix);
         prefix = view.getSearchInputPrefix(input.value);
-        suggest();
+        sourceChosen = false;
+        suggest(false);
         emitLive();
       });
-      input.addEventListener('click', suggest);
+      input.addEventListener('blur', () => {
+        sourceChosen = false;
+      });
+      input.addEventListener('click', () => suggest(true));
       input.addEventListener('keydown', (event) => {
         if (view.inputSuggestInputEl !== input) return;
         if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
@@ -128,7 +154,7 @@ class DarkEnergyModal extends Modal {
     };
     for (const query of initial.queries?.length ? initial.queries : ['tag:']) addRule(query);
     addButton.addEventListener('click', () => addRule());
-    const addForceSlider = (label, value) => {
+    const addForceSlider = (label, value, max = 100) => {
       const strengthRow = contentEl.createDiv({ cls: 'graphfrontier-sidepanel-row is-slider' });
       strengthRow.createSpan({ text: label, cls: 'graphfrontier-sidepanel-label' });
       const slider = strengthRow.createEl('input', {
@@ -137,7 +163,7 @@ class DarkEnergyModal extends Modal {
       });
       slider.setAttribute('aria-label', `Gravity node ${label.toLowerCase()}`);
       slider.min = '0';
-      slider.max = '100';
+      slider.max = String(max);
       slider.step = '1';
       slider.value = String(value);
       const strengthValue = strengthRow.createSpan({
@@ -150,8 +176,8 @@ class DarkEnergyModal extends Modal {
       });
       return slider;
     };
-    strength = addForceSlider('Attraction', initial.strength ?? 10);
-    repulsion = addForceSlider('Repulsion', initial.repulsion ?? 0);
+    strength = addForceSlider('Attraction', initial.strength ?? 10, MAX_GRAVITY_STRENGTH);
+    repulsion = addForceSlider('Repulsion', initial.repulsion ?? 0, MAX_GRAVITY_REPULSION);
     const footer = contentEl.createDiv({ cls: 'graphfrontier-sidepanel-actions' });
     const actions = footer.createDiv({ cls: 'graphfrontier-sidepanel-actions-row' });
     actions
@@ -179,15 +205,21 @@ class DarkEnergyModal extends Modal {
         const value = Number(strength.value);
         const repulsionValue = Number(repulsion.value);
         if (
-          [strength, repulsion].some(
-            (input) =>
-              !input.value.trim() ||
-              !Number.isFinite(Number(input.value)) ||
-              Number(input.value) < 0 ||
-              Number(input.value) > 100
-          )
+          !strength.value.trim() ||
+          !Number.isFinite(value) ||
+          value < 0 ||
+          value > MAX_GRAVITY_STRENGTH
         ) {
-          new Notice('Strength must be between 0 and 100');
+          new Notice(`Attraction must be between 0 and ${MAX_GRAVITY_STRENGTH}`);
+          return;
+        }
+        if (
+          !repulsion.value.trim() ||
+          !Number.isFinite(repulsionValue) ||
+          repulsionValue < 0 ||
+          repulsionValue > MAX_GRAVITY_REPULSION
+        ) {
+          new Notice(`Repulsion must be between 0 and ${MAX_GRAVITY_REPULSION}`);
           return;
         }
         this.onSave({

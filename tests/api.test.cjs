@@ -7,7 +7,7 @@ function setup(t) {
   const f = fixture(t);
   f.view.nodes = [
     { id: 'a.md', label: 'A', x: 10, y: 20, meta: { content: 'private content' } },
-    { id: 'b.png', label: 'B', x: 200, y: 300, meta: { isAttachment: true } },
+    { id: 'b.png', label: 'B', x: 200, y: 300, meta: { fileType: 'png' } },
     { id: 'gravity', label: 'Gravity', x: 100, y: 200, meta: { darkEnergy: {} } },
   ];
   f.view.nodeById = new Map(f.view.nodes.map((node) => [node.id, node]));
@@ -25,7 +25,7 @@ test('API exports copies, bounded pages and no file content or live metadata', (
   const result = api.getGraph({ ...ref, limit: 2 });
   assert.equal(result.items.length, 2);
   assert.equal(result.nextOffset, 2);
-  assert.equal(result.items[1].type, 'attachment');
+  assert.equal(result.items[1].type, 'file');
   assert.equal(JSON.stringify(result).includes('private content'), false);
   result.items[0].x = 999;
   result.camera.zoom = 99;

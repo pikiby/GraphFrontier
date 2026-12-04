@@ -44,7 +44,7 @@ class GraphFrontierApi extends GraphFrontierActions {
       if (signal?.aborted) fail('REQUEST_CANCELLED', 'Request cancelled before execution.');
       if (!readOnly) this.mutationSignal = signal;
       try {
-        return await this[method](args);
+        return await this[method](args, signal);
       } finally {
         if (!readOnly) this.mutationSignal = null;
       }
@@ -174,8 +174,8 @@ class GraphFrontierApi extends GraphFrontierActions {
             ? 'subgraph'
             : item.meta?.darkEnergy
               ? 'gravity'
-              : item.meta?.isAttachment
-                ? 'attachment'
+              : item.meta?.fileType !== undefined && item.meta.fileType !== 'md'
+                ? 'file'
                 : 'note',
           x: item.x,
           y: item.y,

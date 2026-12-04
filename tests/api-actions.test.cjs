@@ -126,8 +126,10 @@ test('every current global setting has a typed MCP field; invalid patches are at
   const before = JSON.parse(JSON.stringify(f.plugin.data));
   for (const settings of [
     { node_color: 'red' },
-    { attachment_node_color: 'red' },
-    { damping: 2 },
+    { attachment_node_color: '#123456' },
+    { hide_attachments: false },
+    { show_code_links: true },
+    { center_strength: 200 },
     { layout_autosave: 'false' },
     { unknown: 1 },
     { attachment_size_multiplier: 0.8 },
@@ -141,13 +143,14 @@ test('every current global setting has a typed MCP field; invalid patches are at
   assert.deepEqual(f.plugin.data, before);
   f.api.updateSettings({
     ...f.ref(),
-    settings: { node_color: '#aabbcc', damping: 0.5, layout_autosave: true, repel_strength: 15 },
+    settings: {
+      node_color: '#aabbcc',
+      center_strength: 75,
+      layout_autosave: true,
+      repel_strength: 15,
+    },
   });
   assert.equal(f.plugin.data.settings.node_color, '#aabbcc');
-  f.api.updateSettings({ ...f.ref(), settings: { attachment_node_color: '#123456' } });
-  assert.equal(f.plugin.data.settings.attachment_node_color, '#123456');
-  f.api.updateSettings({ ...f.ref(), settings: { attachment_node_color: null } });
-  assert.equal(f.plugin.data.settings.attachment_node_color, null);
   assert.equal(f.view.layoutPaused, false);
   assert.equal(f.view.layoutAutosaveDirty, true);
   f.api.updateSettings({ ...f.ref(), settings: { layout_autosave: false } });
@@ -395,11 +398,15 @@ test('stale queued operations and unloaded API cannot modify a different layout'
     gate = deferred(),
     ref = f.ref();
   f.api.operation = gate.promise;
-  const request = f.api.runTool('updateSettings', { ...ref, settings: { damping: 0.8 } }, false);
+  const request = f.api.runTool(
+    'updateSettings',
+    { ...ref, settings: { center_strength: 80 } },
+    false
+  );
   f.plugin.data = f.plugin.normalizeData(f.plugin.data);
   gate.resolve();
   await assert.rejects(request, { code: 'STATE_CHANGED' });
-  assert.equal(f.plugin.getSettings().damping, DEFAULT_DATA.settings.damping);
+  assert.equal(f.plugin.getSettings().center_strength, DEFAULT_DATA.settings.center_strength);
   f.api.close();
   assert.throws(() => f.api.updateSettings({ ...f.ref(), settings: {} }), { code: 'API_CLOSED' });
 });
@@ -629,46 +636,83 @@ test('removed individual attachment multiplier is rejected atomically by the API
   assert.deepEqual(f.plugin.data, before);
 });
 
-test('attachment exclusions API validates atomically, normalizes and rebuilds graph data', (t) => {
+test('file_types, self_links, and link_groups API validate atomically, normalize and rebuild graph data', (t) => {
   const f = setup(t);
+  const origFileTypes = JSON.parse(JSON.stringify(f.plugin.data.settings.file_types));
+  const origSelfLinks = JSON.parse(JSON.stringify(f.plugin.data.settings.self_links));
   const refresh = t.mock.method(f.view, 'refreshFromVault', () => {});
-  for (const value of ['png', null, [1], {}]) {
+  for (const bad of ['png', null, [1], { mode: 'invalid', extensions: [] }]) {
     assert.throws(() =>
       f.api.updateSettings({
         ...f.ref(),
-        settings: {
-          hide_attachments: true,
-          excluded_attachment_extensions: value,
-        },
+        settings: { file_types: bad },
       })
     );
-    assert.equal(f.plugin.data.settings.hide_attachments, false);
-    assert.deepEqual(f.plugin.data.settings.excluded_attachment_extensions, []);
+    assert.throws(() =>
+      f.api.updateSettings({
+        ...f.ref(),
+        settings: { self_links: bad },
+      })
+    );
+    assert.deepEqual(f.plugin.data.settings.file_types, origFileTypes);
+    assert.deepEqual(f.plugin.data.settings.self_links, origSelfLinks);
   }
+  assert.throws(() =>
+    f.api.updateSettings({
+      ...f.ref(),
+      settings: { link_groups: [{ mode: 'only', extensions: ['md', 'py'] }] },
+    })
+  );
   f.api.updateSettings({
     ...f.ref(),
     settings: {
-      excluded_attachment_extensions: ['PNG', ' png ', '', 'missing'],
+      file_types: { mode: 'except', extensions: ['.PNG', ' png ', '', 'missing'] },
+      self_links: { mode: 'only', extensions: ['.MD', 'py'], hidden: true },
+      link_groups: [{ extensions: ['.MD', 'json'] }, { extensions: ['py', 'YAML'], hidden: true }],
     },
   });
-  assert.deepEqual(f.plugin.data.settings.excluded_attachment_extensions, ['png', '', 'missing']);
+  assert.deepEqual(f.plugin.data.settings.file_types, {
+    mode: 'except',
+    extensions: ['png', '', 'missing'],
+  });
+  assert.deepEqual(f.plugin.data.settings.self_links, {
+    mode: 'only',
+    extensions: ['md', 'py'],
+    hidden: true,
+  });
+  assert.deepEqual(f.plugin.data.settings.link_groups, [
+    { extensions: ['md', 'json'] },
+    { extensions: ['py', 'yaml'], hidden: true },
+  ]);
   assert.equal(refresh.mock.callCount(), 1);
 });
 
-test('include unlinked attachments is a boolean API setting that rebuilds graph data', (t) => {
+test('editRules accepts ext: typed query cleanly', (t) => {
+  const f = setup(t);
+  t.mock.method(f.view, 'applyRefreshMode', () => {});
+  const res = f.api.editRules({
+    ...f.ref(),
+    list: 'groups',
+    action: 'add',
+    rules: [{ query: 'ext:py', color: '#3776ab' }],
+  });
+  assert.equal(res.rules.length, 1);
+  assert.equal(res.rules[0].query, 'ext:py');
+});
+
+test('hide_orphans is a unified boolean API setting that rebuilds graph data', (t) => {
   const f = setup(t);
   const refresh = t.mock.method(f.view, 'refreshFromVault', () => {});
   assert.throws(() =>
     f.api.updateSettings({
       ...f.ref(),
-      settings: { include_unlinked_attachments: 'true' },
+      settings: { hide_orphans: 'true' },
     })
   );
-  assert.equal(f.plugin.data.settings.include_unlinked_attachments, false);
-  for (const value of [true, false]) {
+  for (const value of [false, true]) {
     const before = refresh.mock.callCount();
-    f.api.updateSettings({ ...f.ref(), settings: { include_unlinked_attachments: value } });
-    assert.equal(f.plugin.data.settings.include_unlinked_attachments, value);
+    f.api.updateSettings({ ...f.ref(), settings: { hide_orphans: value } });
+    assert.equal(f.plugin.data.settings.hide_orphans, value);
     assert.equal(refresh.mock.callCount(), before + 1);
   }
 });
@@ -1240,4 +1284,61 @@ test('edit_links creates persistent non-md file links in graph/export and edit_a
   f.api.editAnnotations({ ...f.ref(), action: 'delete', id: created.annotation.id });
   assert.deepEqual(f.plugin.data.custom_links, []);
   assert.deepEqual(f.plugin.data.annotations, []);
+});
+
+test('layout backups cap snapshots per layout and total across layouts while protecting restore source', async (t) => {
+  const f = setup(t);
+  let clock = Date.parse('2026-11-29T12:00:00.000Z');
+  const origDate = globalThis.Date;
+  class SteppedDate extends origDate {
+    constructor(...args) {
+      super(...(args.length ? args : [clock]));
+    }
+    static now() {
+      return clock;
+    }
+  }
+  globalThis.Date = SteppedDate;
+  t.after(() => {
+    globalThis.Date = origDate;
+  });
+
+  const dataBackupIds = [];
+  for (let i = 0; i < 7; i += 1) {
+    clock += 1000;
+    f.api.updateSettings({ ...f.ref(), settings: { node_color: `#11220${i}` } });
+    await f.api.saveLayout(f.ref());
+    const listed = await f.api.listBackups({ name: 'data' });
+    dataBackupIds.push(listed.items[0].backupId);
+  }
+  const perLayout = (await f.api.listBackups({ name: 'data' })).items;
+  assert.equal(perLayout.length, 5, 'retains 5 newest backups for one layout');
+  assert.deepEqual(
+    perLayout.map((entry) => entry.backupId),
+    dataBackupIds.slice(-5).reverse()
+  );
+
+  for (let lay = 1; lay <= 4; lay += 1) {
+    const layoutName = `layout-${lay}`;
+    await f.api.createLayout({ ...f.ref(), name: layoutName, activate: true });
+    for (let rev = 0; rev < 4; rev += 1) {
+      clock += 1000;
+      f.api.updateSettings({ ...f.ref(), settings: { node_color: `#330${lay}0${rev}` } });
+      await f.api.saveLayout(f.ref());
+    }
+  }
+  const all = (await f.api.listBackups()).items;
+  assert.equal(all.length, 20, 'caps total snapshots across all layouts at 20');
+  const oldestKeptDataId = dataBackupIds[3];
+  assert.equal(all.at(-1).backupId, oldestKeptDataId);
+  // Ensure restoring the oldest surviving snapshot when at the cap protects it from pre-restore eviction.
+  clock += 1000;
+  f.api.updateSettings({ ...f.ref(), settings: { node_color: '#abcdef' } });
+  await f.api.restoreLayout({ ...f.ref(), backupId: oldestKeptDataId, name: 'layout-4' });
+  assert.equal((await f.api.listBackups()).items.length, 20);
+  assert.equal(
+    (await f.api.listBackups()).items.some((b) => b.backupId === oldestKeptDataId),
+    true
+  );
+  assert.equal(f.plugin.getSettings().node_color, '#112202');
 });

@@ -1,13 +1,20 @@
 import { Menu, Notice } from 'obsidian';
-import { createEditorRow, setEditorRowReady } from './panel-controls.js';
+import {
+  createEditorRow,
+  setEditorRowReady,
+  bindEditorRowDrag,
+  moveEditorRow,
+} from './panel-controls.js';
 
-// Layout block: every saved layout is a row; clicking one makes it active. Rows are the shared
-// editor rows of Groups and Custom lists. Layouts follow their file names, so they have no handle.
+// Layout block: every saved layout is a row; clicking one makes it active. Rows share the
+// editor rows and drag handles of Groups and Custom lists so layouts can be reordered by dragging.
 class LayoutList {
   constructor(view, containerEl) {
     this.view = view;
     this.plugin = view.plugin;
     this.containerEl = containerEl;
+    this.rows = [];
+    this.renderedKey = null;
     this.renderToken = 0;
   }
 
@@ -21,9 +28,24 @@ class LayoutList {
     return this.view.getLayoutDisplayName(layoutFileName);
   }
 
+  renderKey(names, activeName = this.plugin.getActiveLayoutFileName()) {
+    return `${activeName}\0${names.join('\n')}`;
+  }
+
   setRowState(rowState, editing) {
     rowState.editing = editing;
-    setEditorRowReady(rowState, true, { draggable: false });
+    setEditorRowReady(rowState, true, { draggable: this.canEdit() });
+  }
+
+  reorder(moved, target) {
+    if (!this.canEdit()) return false;
+    if (!moveEditorRow(this.containerEl, this.rows, moved, target)) return false;
+    this.renderToken += 1;
+    const order = this.rows.map((rowState) => rowState.id);
+    this.view.layoutNamesCache = order;
+    this.renderedKey = this.renderKey(order);
+    this.plugin.setLayoutOrder(order, { sourceView: this.view });
+    return true;
   }
 
   onEnter(input, callback) {
@@ -67,6 +89,26 @@ class LayoutList {
     await this.render();
   }
 
+  async duplicate(layoutFileName) {
+    if (
+      this.plugin.getActiveLayoutFileName() ===
+        this.plugin.normalizeLayoutFileName(layoutFileName) &&
+      !(await this.view.autosaveBeforeLeavingLayout?.())
+    ) {
+      new Notice('Failed to save layout before duplicating');
+      return false;
+    }
+    const result = await this.plugin.duplicateLayoutFile(layoutFileName);
+    if (!result || result.ok !== true) {
+      new Notice(
+        result?.reason === 'not-found' ? 'Layout file not found' : 'Failed to duplicate layout'
+      );
+      return false;
+    }
+    await this.render();
+    return true;
+  }
+
   // Saving under a new name writes the current graph there and makes that layout active.
   async create(rawName) {
     const name = String(rawName || '').trim();
@@ -76,8 +118,18 @@ class LayoutList {
       new Notice(`Layout already exists: ${this.displayName(layoutFileName)}`);
       return false;
     }
+    const hadOrder = this.plugin.getLayoutOrder().length > 0;
     const saved = await this.view.saveCurrentLayout({ layoutFileName });
-    if (saved) await this.render();
+    if (saved) {
+      if (hadOrder) {
+        const names = await this.plugin.listLayoutFileNames();
+        this.plugin.setLayoutOrder(
+          [...names.filter((entry) => entry !== layoutFileName), layoutFileName],
+          { sourceView: this.view }
+        );
+      }
+      await this.render();
+    }
     return saved;
   }
 
@@ -96,6 +148,12 @@ class LayoutList {
           input.focus();
           input.select?.();
         })
+    );
+    menu.addItem((item) =>
+      item
+        .setTitle('Duplicate layout')
+        .setIcon('copy')
+        .onClick(() => this.duplicate(layoutFileName))
     );
     menu.addSeparator();
     menu.addItem((item) =>
@@ -140,23 +198,31 @@ class LayoutList {
       this.openMenu(layoutFileName, rowState, event);
     });
     this.setRowState(rowState, false);
+    if (this.canEdit()) {
+      bindEditorRowDrag(rowState, 'layouts', (moved) => {
+        this.reorder(moved, rowState);
+      });
+    }
+    this.rows.push(rowState);
   }
 
   // Rows from the last listing appear at once, so a panel rebuild keeps its height and scroll;
-  // the folder listing then replaces them only when the files differ.
+  // the folder listing then replaces them only when the files or active layout differ.
   async render() {
     const token = ++this.renderToken;
     const cached = this.view.layoutNamesCache;
-    if (cached) this.renderRows(cached);
+    if (cached && this.renderedKey !== this.renderKey(cached)) this.renderRows(cached);
     const names = await this.plugin.listLayoutFileNames();
     if (token !== this.renderToken || this.containerEl.isConnected === false) return;
     this.view.layoutNamesCache = names;
-    if (!cached || cached.join('\n') !== names.join('\n')) this.renderRows(names);
+    if (this.renderedKey !== this.renderKey(names)) this.renderRows(names);
   }
 
   renderRows(names) {
     const activeName = this.plugin.getActiveLayoutFileName();
     this.containerEl.empty();
+    this.rows = [];
+    this.renderedKey = this.renderKey(names, activeName);
     for (const name of names) this.renderLayoutRow(name, name === activeName);
     if (!this.canEdit()) return;
     // Like the trailing empty group row: a typed name saves the current graph as a new layout.

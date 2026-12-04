@@ -252,15 +252,22 @@ function pulseFront(wave, nowMs) {
 }
 
 // Push on one node from all travelling fronts: a soft bump around each front line.
-function pulseForce(view, node, nowMs = Date.now(), preparedWaves = null) {
+function pulseForce(
+  view,
+  node,
+  nowMs = Date.now(),
+  preparedWaves = null,
+  nodeX = node.x,
+  nodeY = node.y
+) {
   let ax = 0;
   let ay = 0;
   const waves = preparedWaves || activePulseWaves(view, nowMs);
   for (let i = 0; i < waves.length; i++) {
     const entry = waves[i];
     const wave = preparedWaves ? entry.wave : entry;
-    const dx = node.x - wave.x;
-    const dy = node.y - wave.y;
+    const dx = nodeX - wave.x;
+    const dy = nodeY - wave.y;
     const distance = Math.hypot(dx, dy);
     if (distance < 0.001 || distance > wave.radius) continue;
     const front = preparedWaves ? entry.front : pulseFront(wave, nowMs);

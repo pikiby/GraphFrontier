@@ -223,10 +223,25 @@ test('MCP list operations work without an open graph and validate inputs before 
   await api.nodeLists({ action: 'create', listId: 'errors', name: 'Errors' });
   await api.nodeLists({ action: 'replace', listId: 'errors', nodeIds: ['missing.md'] });
   assert.equal(api.listNodeLists({}).lists[0].nodeIds[0], 'missing.md');
+  const firstCopy = await api.nodeLists({ action: 'duplicate', listId: 'errors' });
+  const secondCopy = await api.nodeLists({ action: 'duplicate', listId: 'errors' });
+  assert.deepEqual(
+    api.listNodeLists({}).lists.map((entry) => [entry.id, entry.name, entry.nodeIds]),
+    [
+      ['errors', 'Errors', ['missing.md']],
+      [secondCopy.list.id, 'Errors copy 2', ['missing.md']],
+      [firstCopy.list.id, 'Errors copy', ['missing.md']],
+    ]
+  );
+  assert.notEqual(firstCopy.list.id, 'errors');
+  assert.notEqual(secondCopy.list.id, firstCopy.list.id);
+  await assert.rejects(api.nodeLists({ action: 'duplicate', listId: 'errors', name: '   ' }));
   await assert.rejects(
     api.nodeLists({ action: 'replace', listId: 'errors', nodeIds: ['/etc/passwd'] })
   );
   assert.deepEqual(plugin.getNodeLists()[0].nodeIds, ['missing.md']);
+  await api.nodeLists({ action: 'delete', listId: secondCopy.list.id });
+  await api.nodeLists({ action: 'delete', listId: firstCopy.list.id });
   await api.nodeLists({ action: 'delete', listId: 'errors' });
   assert.deepEqual(plugin.getNodeLists(), []);
 });

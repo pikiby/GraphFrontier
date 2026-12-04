@@ -28,7 +28,7 @@ class NodeListsPanel {
     this.busy = true;
     try {
       const result = await this.owner.updateNodeList(request);
-      if (request.action === 'create') {
+      if (request.action === 'create' || request.action === 'duplicate') {
         this.selectedId = result.id;
         this.newNameDraft = '';
       }
@@ -158,6 +158,14 @@ class NodeListsPanel {
           .setTitle('Rename...')
           .setIcon('pencil')
           .onClick(() => this.rename(list))
+      );
+      menu.addItem((item) =>
+        item
+          .setTitle('Duplicate list')
+          .setIcon('copy')
+          .onClick(() => {
+            void this.update({ action: 'duplicate', listId: list.id });
+          })
       );
       menu.addItem((item) =>
         item

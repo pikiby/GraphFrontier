@@ -21,7 +21,17 @@ function setup(t, count = 2) {
       lists.push(l);
       return l;
     }
-    const l = lists.find((l) => l.id === request.listId);
+    const idx = lists.findIndex((entry) => entry.id === request.listId);
+    const l = lists[idx];
+    if (request.action === 'duplicate') {
+      const copy = {
+        id: `${l.id}_COPY`,
+        name: `${l.name} copy`,
+        nodeIds: [...l.nodeIds],
+      };
+      lists.splice(idx + 1, 0, copy);
+      return copy;
+    }
     if (request.action === 'add') l.nodeIds = [...new Set([...l.nodeIds, ...request.nodeIds])];
     if (request.action === 'remove')
       l.nodeIds = l.nodeIds.filter((p) => !request.nodeIds.includes(p));
@@ -105,4 +115,28 @@ test('failed update keeps selected files and successful create opens the new lis
   await modal.update({ action: 'create', name: 'New' });
   assert.equal(modal.selectedId, 'NEW');
   assert(byText(modal, 'New (0)'));
+});
+
+test('List actions menu in Manage Lists modal duplicates the list and opens the copy', async (t) => {
+  const { modal, plugin } = setup(t);
+  const { obsidian } = require('./helpers/obsidian.cjs');
+  modal.selectedId = 'ERROR';
+  modal.render();
+  let menu;
+  obsidian.Menu.prototype.showAtPosition = function () {
+    menu = this;
+  };
+  t.after(() => delete obsidian.Menu.prototype.showAtPosition);
+  const moreBtn = byLabel(modal, 'List actions');
+  moreBtn.getBoundingClientRect = () => ({ left: 0, bottom: 0 });
+  moreBtn.events.click();
+  const dupItem = menu.items.find((item) => item.title === 'Duplicate list');
+  assert.equal(dupItem.icon, 'copy');
+  await dupItem.callback();
+  assert.equal(modal.selectedId, 'ERROR_COPY');
+  assert(byText(modal, 'Errors copy (2)'));
+  assert.deepEqual(
+    plugin.getNodeLists().map((entry) => entry.name),
+    ['Errors', 'Errors copy', 'Okay']
+  );
 });

@@ -231,12 +231,12 @@ test('graph metadata, projection edges and data/layout replacement invalidate pr
   assert.equal(f.view.appearanceCache.nodeStyles.get('a').fontSize, 4);
 });
 
-test('pending DPR migration invalidates warm per-node-only link widths', (t) => {
+test('legacy DPR migration scales per-node-only link widths cleanly', (t) => {
+  globalThis.window = { ...globalThis.window, devicePixelRatio: 2 };
+  t.after(() => {
+    delete globalThis.window;
+  });
   const f = setup(t, { render_model: 1, node_visual_settings: { a: { edge_width_scale: 0.5 } } });
-  const globalWidth = f.plugin.getSettings().edge_width_scale;
-  assert.equal(f.draw().edgeStyles[0].edge_width_scale, 0.5);
-  assert.equal(f.plugin.applyPendingRenderMigration(2), true);
-  assert.equal(f.plugin.getSettings().edge_width_scale, globalWidth);
   assert.equal(f.draw().edgeStyles[0].edge_width_scale, 1);
 });
 
@@ -317,4 +317,21 @@ test('arrow zoom modes name their reference frame and preserve saved fixed-pixel
     plugin.normalizeData({ settings: { arrow_zoom: false } }).settings.arrow_zoom,
     false
   );
+});
+
+test('getNodeAtScreen uses cached appearance styles without group or workspace scans', (t) => {
+  const f = setup(t, { groups: [{ query: 'tag:test', color: '#123456' }] });
+  const groups = t.mock.method(f.plugin, 'getGroupVisualSettings');
+  const leaves = t.mock.method(f.app.workspace, 'getLeavesOfType');
+  f.draw();
+  f.view.warmNodeSpatialIndexIfIdle();
+  groups.mock.resetCalls();
+  leaves.mock.resetCalls();
+
+  const hit = f.view.getNodeAtScreen(250, 250);
+  assert.equal(hit?.id, 'a');
+  const miss = f.view.getNodeAtScreen(10, 10);
+  assert.equal(miss, null);
+  assert.equal(groups.mock.callCount(), 0);
+  assert.equal(leaves.mock.callCount(), 0);
 });

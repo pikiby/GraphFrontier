@@ -7,8 +7,16 @@ import { NODE_VISUAL_SETTINGS, getNodeVisualSetting } from './node-visuals.js';
 import { PREFIX } from './dark-energy.js';
 import { SUBGRAPH_PREFIX } from './subgraphs.js';
 import { addCustomLinks, removeCustomLinks } from './custom-links.js';
+import { CODE_LINK_VERSION, summarizeCodeLinks } from './links/index.js';
 import { ANNOTATION_PREFIX, DEFAULT_ANNOTATION, normalizeAnnotations } from './annotations.js';
-import { HOTKEY_COMMANDS, normalizeAttachmentExtensions } from './constants.js';
+import {
+  HOTKEY_COMMANDS,
+  normalizeFileTypesRule,
+  normalizeSelfLinksRule,
+  normalizeLinkGroups,
+  isExtensionAllowedByRule,
+  canLinkExtensions,
+} from './constants.js';
 const copy = (value) => JSON.parse(JSON.stringify(value));
 
 class GraphFrontierActions extends LayoutApi {
@@ -58,7 +66,7 @@ class GraphFrontierActions extends LayoutApi {
     if (!parsed?.value)
       fail(
         'INVALID_ARGUMENT',
-        'Use a complete typed query: name:, path:, file:, tag:, line:, section: or [property]:.'
+        'Use a complete typed query: name:, path:, file:, file-type:, tag:, line:, section: or [property]:.'
       );
     return parsed;
   }
@@ -92,6 +100,14 @@ class GraphFrontierActions extends LayoutApi {
       subgraphs: copy(this.plugin.data.subgraphs),
       customLinks: copy(this.plugin.data.custom_links),
       annotations: copy(this.plugin.data.annotations),
+      codeLinksSummary: {
+        active: !!this.plugin.needsCodeLinkIndex?.(),
+        indexing: copy(
+          this.plugin.codeLinksProgress || { active: false, done: 0, total: 0, phase: 'idle' }
+        ),
+        ...summarizeCodeLinks(this.plugin.getCodeLinksState?.()),
+      },
+      migrationReport: copy(this.plugin.lastMigrationReport || null),
       hotkeys: copy(this.plugin.data.hotkeys),
       commands: copy(HOTKEY_COMMANDS),
       search: {
@@ -108,48 +124,84 @@ class GraphFrontierActions extends LayoutApi {
   }
 
   updateSettings(raw) {
-    const args = this.input('updateSettings', raw),
-      view = this.resolve(args, true),
-      keys = Object.keys(args.settings);
-    Object.assign(this.plugin.data.settings, args.settings);
-    if (keys.includes('excluded_attachment_extensions')) {
-      this.plugin.data.settings.excluded_attachment_extensions = normalizeAttachmentExtensions(
-        args.settings.excluded_attachment_extensions
-      );
-    }
-    if (keys.includes('strong_pull_multiplier')) this.plugin.applyStrongPullToMarkedNodes();
-    if (keys.some((k) => ['link_distance', 'orbit_distance'].includes(k)))
-      this.plugin.recomputeOrbitRadiiAllViews();
-    if (keys.includes('search_mode'))
-      for (const v of this.views()) {
-        v.searchMode = args.settings.search_mode;
-        v.commitSearchSelectionFromInput(v.searchInputValue);
+    const args = this.input('updateSettings', raw);
+    this.resolve(args, true);
+    const keys = Object.keys(args.settings);
+    const applySettingsNow = () => {
+      const currentView = this.resolve(args, true);
+      Object.assign(this.plugin.data.settings, args.settings);
+      if (keys.includes('file_types')) {
+        this.plugin.data.settings.file_types = normalizeFileTypesRule(args.settings.file_types, [
+          'md',
+        ]);
       }
-    this.changed({
-      rebuild: keys.some((k) =>
-        [
-          'hide_orphans',
-          'hide_attachments',
-          'include_unlinked_attachments',
-          'excluded_attachment_extensions',
-          'existing_files_only',
-        ].includes(k)
-      ),
-      kick: keys.some((k) =>
-        [
-          'base_link_strength',
-          'link_distance',
-          'strong_pull_multiplier',
-          'orbit_distance',
-          'repel_strength',
-          'repel_radius',
-          'center_strength',
-          'damping',
-        ].includes(k)
-      ),
-      panel: true,
-    });
-    return { ...this.state(view), settings: copy(this.plugin.getSettings()) };
+      if (keys.includes('self_links')) {
+        this.plugin.data.settings.self_links = normalizeSelfLinksRule(args.settings.self_links, [
+          'md',
+        ]);
+      }
+      if (keys.includes('link_groups')) {
+        this.plugin.data.settings.link_groups = normalizeLinkGroups(args.settings.link_groups, []);
+      }
+      if (keys.includes('strong_pull_multiplier')) this.plugin.applyStrongPullToMarkedNodes();
+      if (keys.includes('search_mode'))
+        for (const v of this.views()) {
+          v.searchMode = args.settings.search_mode;
+          v.commitSearchSelectionFromInput(v.searchInputValue);
+        }
+      this.changed({
+        rebuild: keys.some((k) =>
+          [
+            'hide_orphans',
+            'file_types',
+            'self_links',
+            'link_groups',
+            'existing_files_only',
+          ].includes(k)
+        ),
+        kick: keys.some((k) =>
+          [
+            'base_link_strength',
+            'link_distance',
+            'strong_pull_multiplier',
+            'repel_strength',
+            'repel_radius',
+            'orphan_contour',
+            'orphan_push',
+            'orphan_pushback',
+            'center_strength',
+            'file_types',
+            'self_links',
+            'link_groups',
+          ].includes(k)
+        ),
+        panel: true,
+      });
+      return { ...this.state(currentView), settings: copy(this.plugin.getSettings()) };
+    };
+
+    const previewSettings = {
+      ...this.plugin.getSettings(),
+      ...(keys.includes('file_types')
+        ? { file_types: normalizeFileTypesRule(args.settings.file_types, ['md']) }
+        : {}),
+      ...(keys.includes('self_links')
+        ? { self_links: normalizeSelfLinksRule(args.settings.self_links, ['md']) }
+        : {}),
+      ...(keys.includes('link_groups')
+        ? { link_groups: normalizeLinkGroups(args.settings.link_groups, []) }
+        : {}),
+    };
+    if (
+      keys.some((k) => ['file_types', 'self_links', 'link_groups'].includes(k)) &&
+      this.plugin.needsCodeLinkIndex?.(previewSettings) &&
+      typeof this.plugin.ensureCodeLinksReady === 'function'
+    ) {
+      return this.plugin
+        .ensureCodeLinksReady(this.mutationSignal, previewSettings)
+        .then(() => applySettingsNow());
+    }
+    return applySettingsNow();
   }
 
   getNodeSettings(raw) {
@@ -550,6 +602,82 @@ class GraphFrontierActions extends LayoutApi {
     this.plugin.data.custom_links = next.links;
     this.changed({ rebuild: true });
     return { ...this.state(view), removed: next.removed, customLinks: copy(next.links) };
+  }
+
+  async getCodeLinks(raw, signal = null) {
+    const args = this.input('getCodeLinks', raw);
+    const view = this.resolve(args);
+    const offset = args.offset ?? 0;
+    const limit = args.limit ?? 100;
+    const direction = args.direction ?? 'both';
+    const visibleOnly = args.visibleOnly === true;
+
+    const codeLinks =
+      typeof this.plugin.ensureCodeLinksReady === 'function'
+        ? await this.plugin.ensureCodeLinksReady(signal)
+        : this.plugin.getCodeLinksState?.() || { version: CODE_LINK_VERSION, files: {}, edges: [] };
+    const settings = this.plugin.getSettings();
+    const extOf = (filePath) => {
+      const base =
+        String(filePath || '')
+          .split('/')
+          .pop() || '';
+      const dot = base.lastIndexOf('.');
+      return dot > 0 ? base.slice(dot + 1).toLowerCase() : '';
+    };
+    const pathPrefixes = (args.paths || []).map((item) => item.replace(/\/+$/u, ''));
+    const matchesPath = (candidate) =>
+      pathPrefixes.some((prefix) => candidate === prefix || candidate.startsWith(`${prefix}/`));
+    const extFilter = args.extensions?.length
+      ? new Set(
+          args.extensions.map((ext) => ext.trim().replace(/^\./u, '').toLowerCase()).filter(Boolean)
+        )
+      : null;
+    const visibleIds = visibleOnly ? view.getFilterVisibleNodeIds() : null;
+
+    const allEdges = codeLinks.edges || [];
+    const matched = [];
+    for (const edge of allEdges) {
+      if (pathPrefixes.length) {
+        const hit =
+          direction === 'outgoing'
+            ? matchesPath(edge.source)
+            : direction === 'incoming'
+              ? matchesPath(edge.target)
+              : matchesPath(edge.source) || matchesPath(edge.target);
+        if (!hit) continue;
+      }
+      const srcExt = extOf(edge.source);
+      const dstExt = extOf(edge.target);
+      if (extFilter && !extFilter.has(srcExt) && !extFilter.has(dstExt)) continue;
+      if (visibleOnly) {
+        if (
+          !isExtensionAllowedByRule(settings.file_types, srcExt) ||
+          !isExtensionAllowedByRule(settings.file_types, dstExt)
+        ) {
+          continue;
+        }
+        if (!canLinkExtensions(settings.link_groups, srcExt, dstExt, settings.self_links)) continue;
+        if (visibleIds !== null && (!visibleIds.has(edge.source) || !visibleIds.has(edge.target))) {
+          continue;
+        }
+      }
+      matched.push(edge);
+    }
+
+    const pageEdges = matched.slice(offset, offset + limit);
+    const fullSummary = summarizeCodeLinks(codeLinks);
+    return {
+      ...this.state(view),
+      summary: {
+        ...fullSummary,
+        filteredEdges: matched.length,
+      },
+      edges: copy(pageEdges),
+      offset,
+      limit,
+      hasMore: offset + pageEdges.length < matched.length,
+    };
   }
 
   editAnnotations(raw) {

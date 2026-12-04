@@ -61,8 +61,10 @@ test('local graph uses exact path, inbound and outbound neighbors and induced ed
   f.plugin.followLocalGraphFile({ path: 'two/a.md', extension: 'md' });
   assert.deepEqual(f.local.nodes.map((n) => n.id).sort(), ['d.md', 'two/a.md']);
   f.plugin.followLocalGraphFile(null);
-  f.plugin.followLocalGraphFile({ path: 'x.pdf', extension: 'pdf' });
+  f.plugin.followLocalGraphFile({ path: 'folder-without-ext' });
   assert.equal(f.local.localPath, 'two/a.md');
+  f.plugin.followLocalGraphFile({ path: 'x.py', extension: 'py' });
+  assert.equal(f.local.localPath, 'x.py');
 });
 
 test('local Settings tab is scoped, survives local Load and workspace restore, sidebar stays closed by default', async (t) => {
@@ -399,9 +401,11 @@ test('note menu uses the native linked-view section and captures its file', asyn
   assert.equal(calls[0], file);
   for (const source of ['graphfrontier', 'sidebar-context-menu'])
     f.events['file-menu'](menu, file, source, f.leaf);
-  f.events['file-menu'](menu, { path: 'x.pdf', extension: 'pdf' }, 'more-options', f.leaf);
+  f.events['file-menu'](menu, { path: 'some-folder' }, 'more-options', f.leaf);
   f.events['file-menu'](menu, file, 'more-options', null);
   assert.equal(entries.length, 1);
+  f.events['file-menu'](menu, { path: 'x.py', extension: 'py' }, 'more-options', f.leaf);
+  assert.equal(entries.length, 2);
 });
 
 test('explicit local-graph target wins over another active note', async (t) => {

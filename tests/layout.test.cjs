@@ -26,7 +26,9 @@ function settingsPanelFixture(t, data = {}) {
     'buildQueryRuleEditorSection',
     'buildLayoutList',
     'addSideSaveLayoutButton',
-    'buildAttachmentFileTypesControl',
+    'buildFileTypesControl',
+    'buildSelfLinksControl',
+    'buildLinkGroupsControl',
   ]) {
     builders[method] = t.mock.method(view, method, (parent) => parent.createDiv({ text: method }));
   }
@@ -48,7 +50,7 @@ test('a side panel rebuild, such as a layout switch, keeps the panel scrolled wh
 
 test('sidebar order is Search, Settings tabs, Layout and each existing builder is reused once', (t) => {
   const { view, builders } = settingsPanelFixture(t, {
-    settings: { hide_attachments: false },
+    settings: { file_types: { mode: 'except', extensions: [] } },
     view_state: {
       side_panel_sections: { display: false, groups: false, physics: false, selection: false },
     },
@@ -142,42 +144,95 @@ test('sidebar order is Search, Settings tabs, Layout and each existing builder i
   const [rulesGroup] = filters.children;
   assert.equal(rulesGroup.cls, 'graphfrontier-sidepanel-group', 'divider as in Display');
   assert.equal(rulesGroup.children[0].text, 'buildQueryRuleEditorSection');
-  // Files tab holds general toggles (including Show only groups), collapsible Other files, and Custom lists.
-  const [notesGroup, otherFilesSection, customListsSection] = filesPanel.children;
-  assert.equal(notesGroup.cls, 'graphfrontier-sidepanel-group');
-  assert.equal(otherFilesSection.children[0].text, 'Other files');
+  // Files tab holds collapsible Files (with top switches above File types and File links), Cross-type link groups, and Custom lists.
+  const [filesSubSection, crossLinksSection, customListsSection] = filesPanel.children;
+  assert.equal(filesSubSection.children[0].text, 'Files');
+  assert.equal(crossLinksSection.children[0].text, 'Cross-type link groups');
   assert.equal(customListsSection.children[0].text, 'Custom lists');
+  const filesGroup = filesSubSection.children[1].children[0];
+  assert.equal(filesGroup.children.at(-2).text, 'buildFileTypesControl');
+  assert.equal(filesGroup.children.at(-1).text, 'buildSelfLinksControl');
   for (const key of ['existing_files_only', 'hide_orphans', 'show_only_groups'])
-    assert(descendants(notesGroup).includes(view.sideControls.get(key).input), `${key} in Files`);
-  const otherContent = otherFilesSection.children[1];
-  for (const key of ['hide_attachments', 'include_unlinked_attachments', 'attachment_node_color'])
-    assert(
-      descendants(otherContent).includes(view.sideControls.get(key).input),
-      `${key} in Other files`
-    );
-  assert.equal(builders.buildAttachmentFileTypesControl.mock.calls.length, 1);
-  const detailsEl = builders.buildAttachmentFileTypesControl.mock.calls[0].arguments[0];
-  assert.equal(detailsEl.cls, 'graphfrontier-other-files-details');
-  assert(
-    descendants(detailsEl.children[0]).includes(
-      view.sideControls.get('attachment_node_color').input
-    ),
-    'Other files color sits above File types'
-  );
+    assert(descendants(filesGroup).includes(view.sideControls.get(key).input), `${key} in Files`);
+  assert.equal(builders.buildFileTypesControl.mock.calls.length, 1);
+  assert.equal(builders.buildSelfLinksControl.mock.calls.length, 1);
+  assert.equal(builders.buildLinkGroupsControl.mock.calls.length, 1);
   assert(
     descendants(view.settingsTabs.get('physics').panel).includes(
       view.sideControls.get('repel_strength').input
     )
   );
   assert.equal(view.sideControls.get('repel_strength').input.min, '3');
+  assert.equal(
+    descendants(view.settingsTabs.get('physics').panel).includes(
+      view.sideControls.get('orphan_contour').input
+    ),
+    false,
+    'orphan_contour moved out of Physics tab'
+  );
+  assert.equal(
+    descendants(view.settingsTabs.get('physics').panel).includes(
+      view.sideControls.get('orphan_push').input
+    ),
+    false,
+    'orphan_push moved out of Physics tab'
+  );
+  assert.equal(
+    descendants(view.settingsTabs.get('physics').panel).includes(
+      view.sideControls.get('orphan_pushback').input
+    ),
+    false,
+    'orphan_pushback moved out of Physics tab'
+  );
+  assert(
+    descendants(filesGroup.children[0]).includes(view.sideControls.get('hide_orphans').input),
+    'Show orphans starts the Files controls'
+  );
+  assert.equal(
+    filesGroup.children[1],
+    view.orphanRepelControlsEl,
+    'orphan repel sliders live immediately below Show orphans'
+  );
+  assert.equal(view.orphanRepelControlsEl.hidden, true, 'hidden when Show orphans is off');
+  assert(
+    descendants(view.orphanRepelControlsEl).includes(view.sideControls.get('orphan_contour').input)
+  );
+  assert(
+    descendants(view.orphanRepelControlsEl).includes(view.sideControls.get('orphan_push').input)
+  );
+  assert.equal(view.sideControls.get('orphan_push').input.min, '0');
+  assert.equal(view.sideControls.get('orphan_push').input.max, '20');
+  assert(
+    descendants(view.orphanRepelControlsEl).includes(view.sideControls.get('orphan_pushback').input)
+  );
+  assert.equal(view.sideControls.get('orphan_pushback').input.min, '0');
+  assert.equal(view.sideControls.get('orphan_pushback').input.max, '1');
+  assert.equal(view.sideControls.get('orphan_pushback').input.step, '0.001');
+  assert.equal(view.formatSliderValue(0.31, 0.001), '0.310');
 
   const plugin = view.plugin;
   const clampedRepel = Object.getPrototypeOf(plugin).normalizeData.call(plugin, {
-    settings: { repel_strength: 0 },
-    saved_layout_settings: { repel_strength: 0 },
+    settings: {
+      repel_strength: 0,
+      orphan_contour: 1,
+      orphan_push: 99,
+      orphan_pushback: -3,
+    },
+    saved_layout_settings: {
+      repel_strength: 0,
+      orphan_contour: 1,
+      orphan_push: -5,
+      orphan_pushback: 42,
+    },
   });
   assert.equal(clampedRepel.settings.repel_strength, 3);
   assert.equal(clampedRepel.saved_layout_settings.repel_strength, 3);
+  assert.equal(clampedRepel.settings.orphan_contour, true);
+  assert.equal(clampedRepel.saved_layout_settings.orphan_contour, true);
+  assert.equal(clampedRepel.settings.orphan_push, 20);
+  assert.equal(clampedRepel.saved_layout_settings.orphan_push, 0);
+  assert.equal(clampedRepel.settings.orphan_pushback, 0);
+  assert.equal(clampedRepel.saved_layout_settings.orphan_pushback, 1);
   // Selection modifiers (and MCP on desktop) live in the header gear Preferences popover with plain headings (no collapsible accordions).
   assert(view.gearPopoverEl, 'gear popover exists');
   assert.equal(view.gearPopoverEl.hidden, true, 'gear popover closed by default');
@@ -316,37 +371,38 @@ function frameLoop(view) {
   return frames;
 }
 
-for (const [cost, expected] of [
-  [0, 3],
-  [2.5, 3],
-  [3, 2],
-  [8, 1],
-  [10, 1],
-]) {
-  test(`frame batches ${expected} steps with ${cost}ms steps and renders/smooths once`, (t) => {
-    const { view } = fixture(t);
-    const frames = frameLoop(view);
-    let now = 0;
-    t.mock.method(performance, 'now', () => now);
-    const step = t.mock.method(view, 'stepSimulation', () => {
-      now += cost;
+test('default physics_steps_per_frame is 1 for smooth single-step frames', () => {
+  const { DEFAULT_DATA } = loadSource('constants.js');
+  assert.equal(DEFAULT_DATA.settings.physics_steps_per_frame, 1);
+});
+
+for (const speed of [1, 3, 5]) {
+  for (const cost of [0, 3, 10]) {
+    test(`frame runs one physics step for speed=${speed} with ${cost}ms step and renders/smooths once`, (t) => {
+      const { view } = fixture(t, { settings: { physics_steps_per_frame: speed } });
+      const frames = frameLoop(view);
+      let now = 0;
+      t.mock.method(performance, 'now', () => now);
+      const step = t.mock.method(view, 'stepSimulation', () => {
+        now += cost;
+      });
+      const camera = t.mock.method(view, 'stepCameraSmoothing', () => {});
+      const focus = t.mock.method(view, 'stepFocusSmoothing', () => {});
+      const render = t.mock.method(view, 'render', () => {});
+      view.runFrame();
+      assert.equal(step.mock.callCount(), 1);
+      assert.equal(camera.mock.callCount(), 1);
+      assert.equal(focus.mock.callCount(), 1);
+      assert.equal(render.mock.callCount(), 1);
+      assert.equal(frames.length, 1);
+      assert.equal(view.layoutAutosaveBatch, null);
     });
-    const camera = t.mock.method(view, 'stepCameraSmoothing', () => {});
-    const focus = t.mock.method(view, 'stepFocusSmoothing', () => {});
-    const render = t.mock.method(view, 'render', () => {});
-    view.runFrame();
-    assert.equal(step.mock.callCount(), expected);
-    assert.equal(camera.mock.callCount(), 1);
-    assert.equal(focus.mock.callCount(), 1);
-    assert.equal(render.mock.callCount(), 1);
-    assert.equal(frames.length, 1);
-    assert.equal(view.layoutAutosaveBatch, null);
-  });
+  }
 }
 
 for (const drag of ['node', 'selection']) {
   test(`${drag} drag allows only one physics step per frame`, (t) => {
-    const { view } = fixture(t);
+    const { view } = fixture(t, { settings: { physics_steps_per_frame: 3 } });
     frameLoop(view);
     t.mock.method(performance, 'now', () => 0);
     if (drag === 'node') view.dragNodeId = 'alpha.md';
@@ -357,18 +413,19 @@ for (const drag of ['node', 'selection']) {
   });
 }
 
-test('batch stops as soon as physics pauses and does not repeat paused steps next frame', (t) => {
-  const { view } = fixture(t);
+test('single-step frame stops when physics pauses and does not repeat paused steps next frame', (t) => {
+  const { view } = fixture(t, { settings: { physics_steps_per_frame: 3 } });
   frameLoop(view);
   t.mock.method(performance, 'now', () => 0);
   let calls = 0;
   t.mock.method(view, 'stepSimulation', () => {
-    if (++calls === 2) view.layoutPaused = true;
+    calls += 1;
+    view.layoutPaused = true;
   });
   view.runFrame();
-  assert.equal(calls, 2);
+  assert.equal(calls, 1);
   view.runFrame();
-  assert.equal(calls, 2);
+  assert.equal(calls, 1);
 });
 
 for (const guard of ['closed', 'metadata', 'backups']) {
@@ -393,7 +450,9 @@ for (const guard of ['closed', 'metadata', 'backups']) {
 }
 
 test('a guard activated inside a batch stops further steps and its autosave flush', (t) => {
-  const { view, plugin } = fixture(t, { settings: { layout_autosave: true } });
+  const { view, plugin } = fixture(t, {
+    settings: { layout_autosave: true, physics_steps_per_frame: 3 },
+  });
   frameLoop(view);
   t.mock.method(performance, 'now', () => 0);
   view.layoutAutosaveDirty = true;
@@ -407,30 +466,55 @@ test('a guard activated inside a batch stops further steps and its autosave flus
   assert.equal(view.layoutAutosaveBatch, null);
 });
 
-test('physics steps stay single-step and three-step frames have identical per-node trajectories', (t) => {
-  const batched = asymmetricStar(t, false);
-  const snapshot = batched.view.captureLayoutSnapshot('data.json');
-  const single = fixture(t, snapshot);
-  single.graph.nodes = batched.graph.nodes.map((node) => ({ ...node }));
-  single.graph.edges = batched.graph.edges.map((edge) => ({ ...edge }));
-  single.view.nodeById = new Map();
-  single.view.refreshFromVault({ keepCamera: true, forceSavedPositions: true });
-  batched.view.stepSimulation();
-  single.view.stepSimulation();
+test('physics frames stay single-step and speed 1, 3, 5 scales per-step motion cleanly until settling', (t) => {
+  const cloneStar = (speed) => {
+    const base = asymmetricStar(t, false);
+    base.plugin.data.settings.physics_steps_per_frame = speed;
+    return base;
+  };
   const state = (view) => view.nodes.map(({ id, x, y, vx, vy }) => ({ id, x, y, vx, vy }));
-  assert.deepEqual(state(batched.view), state(single.view), 'public API remains a single step');
-  frameLoop(batched.view);
-  t.mock.method(performance, 'now', () => 0);
-  for (let frame = 0; frame < 300; frame++) {
-    for (let i = 0; i < 3 && !single.view.layoutPaused; i++) single.view.stepSimulation();
-    batched.view.runFrame();
-    assert.deepEqual(state(batched.view), state(single.view), `frame=${frame}`);
-    assert.equal(batched.view.layoutPaused, single.view.layoutPaused);
-  }
+
+  const framed = cloneStar(3);
+  const direct = fixture(t, framed.view.captureLayoutSnapshot('data.json'));
+  direct.graph.nodes = framed.graph.nodes.map((node) => ({ ...node }));
+  direct.graph.edges = framed.graph.edges.map((edge) => ({ ...edge }));
+  direct.view.nodeById = new Map();
+  direct.view.refreshFromVault({ keepCamera: true, forceSavedPositions: true });
+  frameLoop(framed.view);
+  framed.view.runFrame();
+  direct.view.stepSimulation();
+  assert.deepEqual(
+    state(framed.view),
+    state(direct.view),
+    'single-step frame matches stepSimulation'
+  );
+  assert.equal(framed.view.layoutPaused, direct.view.layoutPaused);
+
+  const runs = [1, 3, 5].map((speed) => {
+    const entry = cloneStar(speed);
+    frameLoop(entry.view);
+    const startPos = entry.view.nodes.map(({ x, y }) => ({ x, y }));
+    const stepSpy = t.mock.method(entry.view, 'stepSimulation');
+    for (let frame = 0; frame < 10; frame++) entry.view.runFrame();
+    assert.equal(stepSpy.mock.callCount(), 10, `speed=${speed} runs strictly 1 step per frame`);
+    const disp = entry.view.nodes.reduce(
+      (sum, node, idx) => sum + Math.hypot(node.x - startPos[idx].x, node.y - startPos[idx].y),
+      0
+    );
+    for (let i = 0; i < 2000 && !entry.view.layoutPaused; i++) entry.view.stepSimulation();
+    assert.equal(entry.view.layoutPaused, true, `speed=${speed} settles cleanly`);
+    return { speed, disp };
+  });
+  assert(
+    runs[0].disp < runs[1].disp && runs[1].disp < runs[2].disp,
+    `expected strictly increasing displacement across speeds 1/3/5, got ${JSON.stringify(runs)}`
+  );
 });
 
-test('a frame containing any moving substep resets idle debounce instead of counting later quiet substeps', (t) => {
-  const { view, writes } = fixture(t, { settings: { layout_autosave: true } });
+test('a frame with a moving physics step resets idle debounce and later quiet step advances it once', (t) => {
+  const { view, writes } = fixture(t, {
+    settings: { layout_autosave: true, physics_steps_per_frame: 3 },
+  });
   const { stepLayoutAutosave } = loadSource('physics.js');
   frameLoop(view);
   t.mock.method(performance, 'now', () => 0);
@@ -439,10 +523,11 @@ test('a frame containing any moving substep resets idle debounce instead of coun
   let calls = 0;
   t.mock.method(view, 'stepSimulation', () => stepLayoutAutosave(view, calls++ === 0));
   view.runFrame();
-  assert.equal(calls, 3);
+  assert.equal(calls, 1);
   assert.equal(view.layoutStillFrames, 0);
   view.runFrame();
-  assert.equal(view.layoutStillFrames, 1, 'quiet batch counts as one idle animation frame');
+  assert.equal(calls, 2);
+  assert.equal(view.layoutStillFrames, 1, 'quiet frame counts as one idle animation frame');
   assert.equal(writes.length, 0);
 });
 
@@ -471,11 +556,11 @@ for (const mode of ['settling', 'paused', 'empty']) {
       assert.equal(view.layoutStillFrames, frame);
       assert.equal(writes.length, 0);
     }
+    view.runFrame();
+    await new Promise((resolve) => setImmediate(resolve));
     if (mode !== 'settling') assert.equal(step.mock.callCount(), 0);
     else
       assert.equal(step.mock.callCount(), 8, 'stop exactly when the eighth physical step pauses');
-    view.runFrame();
-    await new Promise((resolve) => setImmediate(resolve));
     assert.equal(writes.length, 1);
     assert.equal(save.mock.callCount(), 1);
     assert.equal(view.layoutAutosaveDirty, false);
@@ -704,7 +789,7 @@ test('a debounced resolved refresh cannot release startup after a newer metadata
   assert.equal(view.waitingForMetadata, false);
 });
 
-test('attachment extensions filter linked and unlinked files exactly, without dangling edges', (t) => {
+test('file_types and link_groups filter linked and unlinked files across all formats, including .md', (t) => {
   const { plugin, app } = fixture(t);
   const files = ['alpha.md', 'photo.PNG', 'scan.png2', 'LICENSE', 'free.PDF', 'upper.MD'].map(
     (path) => ({
@@ -721,61 +806,99 @@ test('attachment extensions filter linked and unlinked files exactly, without da
     'alpha.md': { 'photo.PNG': 1, 'scan.png2': 1, LICENSE: 1, 'missing.PNG': 1 },
   };
   Object.assign(plugin.data.settings, {
-    hide_attachments: false,
+    file_types: { mode: 'except', extensions: ['png', ''] },
+    self_links: { mode: 'only', extensions: ['md'] },
+    link_groups: [{ extensions: ['md', 'png2'] }],
     hide_orphans: false,
     existing_files_only: false,
-    excluded_attachment_extensions: ['PNG', '', 'md'],
   });
   const collect = () => Object.getPrototypeOf(plugin).collectGraphData.call(plugin);
-  for (const unlinked of [false, true]) {
-    plugin.data.settings.include_unlinked_attachments = unlinked;
-    const graph = collect();
-    assert.deepEqual(
-      graph.nodes.map((n) => n.id).sort(),
-      ['alpha.md', 'scan.png2', 'upper.MD', ...(unlinked ? ['free.PDF'] : [])].sort()
-    );
-    assert.deepEqual(graph.edges, [{ source: 'alpha.md', target: 'scan.png2' }]);
-  }
-  plugin.data.settings.excluded_attachment_extensions = [];
-  assert(collect().nodes.some((n) => n.id === 'LICENSE' && n.meta.isAttachment));
+  let graph = collect();
+  assert.deepEqual(
+    graph.nodes.map((n) => n.id).sort(),
+    ['alpha.md', 'free.PDF', 'scan.png2', 'upper.MD'].sort()
+  );
+  assert.deepEqual(graph.edges, [{ source: 'alpha.md', target: 'scan.png2' }]);
+
   plugin.data.settings.hide_orphans = true;
-  // Other files: All (hide_attachments: false, include_unlinked_attachments: true) keeps unlinked non-md files visible.
-  assert(collect().nodes.some((n) => n.id === 'free.PDF'));
-  plugin.data.settings.include_unlinked_attachments = false;
-  assert(!collect().nodes.some((n) => n.id === 'free.PDF'));
+  graph = collect();
+  assert.deepEqual(graph.nodes.map((n) => n.id).sort(), ['alpha.md', 'scan.png2']);
+
+  // Excluding .md hides Markdown notes cleanly too
+  plugin.data.settings.file_types = { mode: 'only', extensions: ['pdf'] };
+  plugin.data.settings.hide_orphans = false;
+  assert.deepEqual(
+    collect().nodes.map((n) => n.id),
+    ['free.PDF']
+  );
 });
 
-test('attachment exclusion arrays normalize safely and round-trip without dropping absent types', async (t) => {
+test('file_types, self_links, and link_groups normalize safely and round-trip without dropping absent types', async (t) => {
   const { plugin, view, writes, putLayout } = fixture(t);
-  for (const value of [null, {}, 'png', 1]) {
+  for (const value of [null, [], 'png', 1]) {
     assert.deepEqual(
-      plugin.normalizeData({ settings: { excluded_attachment_extensions: value } }).settings
-        .excluded_attachment_extensions,
-      []
+      plugin.normalizeData({ version: '0.9.8', settings: { file_types: value } }).settings
+        .file_types,
+      {
+        mode: 'only',
+        extensions: ['md'],
+      }
     );
   }
   const normalized = plugin.normalizeData({
+    version: '0.9.8',
     settings: {
-      excluded_attachment_extensions: [' PNG ', 'png', '', null, 7, {}, 'missing'],
+      file_types: { mode: 'except', extensions: [' PNG ', '.png', '', null, 7, {}, 'missing'] },
+      self_links: { mode: 'only', extensions: [' .PY ', 'py', '', null, 'missing'], hidden: true },
+      link_groups: [{ extensions: ['.MD', 'json'] }, { extensions: ['go', 'py'], hidden: true }],
     },
   });
-  assert.deepEqual(normalized.settings.excluded_attachment_extensions, ['png', '', 'missing']);
-  plugin.data.settings.excluded_attachment_extensions =
-    normalized.settings.excluded_attachment_extensions;
+  assert.deepEqual(normalized.settings.file_types, {
+    mode: 'except',
+    extensions: ['png', '', 'missing'],
+  });
+  assert.deepEqual(normalized.settings.self_links, {
+    mode: 'only',
+    extensions: ['py', '', 'missing'],
+    hidden: true,
+  });
+  assert.deepEqual(normalized.settings.link_groups, [
+    { extensions: ['md', 'json'] },
+    { extensions: ['go', 'py'], hidden: true },
+  ]);
+  plugin.data.settings.file_types = normalized.settings.file_types;
+  plugin.data.settings.self_links = normalized.settings.self_links;
+  plugin.data.settings.link_groups = normalized.settings.link_groups;
   assert.equal(await view.saveCurrentLayout(), true);
   const saved = JSON.parse(writes.at(-1).contents);
-  assert.deepEqual(saved.settings.excluded_attachment_extensions, ['png', '', 'missing']);
-  assert.deepEqual(saved.saved_layout_settings.excluded_attachment_extensions, [
-    'png',
-    '',
-    'missing',
+  assert.deepEqual(saved.settings.file_types, {
+    mode: 'except',
+    extensions: ['png', '', 'missing'],
+  });
+  assert.deepEqual(saved.saved_layout_settings.self_links, {
+    mode: 'only',
+    extensions: ['py', '', 'missing'],
+    hidden: true,
+  });
+  assert.deepEqual(saved.saved_layout_settings.link_groups, [
+    { extensions: ['md', 'json'] },
+    { extensions: ['go', 'py'], hidden: true },
   ]);
-  plugin.data.settings.excluded_attachment_extensions = [];
+  plugin.data.settings.file_types = { mode: 'only', extensions: ['md'] };
+  plugin.data.settings.self_links = { mode: 'only', extensions: ['md'] };
   assert.equal(await view.loadSavedLayout(), true);
-  assert.deepEqual(plugin.data.settings.excluded_attachment_extensions, ['png', '', 'missing']);
-  putLayout({ settings: {} });
+  assert.deepEqual(plugin.data.settings.file_types, {
+    mode: 'except',
+    extensions: ['png', '', 'missing'],
+  });
+  assert.deepEqual(plugin.data.settings.self_links, {
+    mode: 'only',
+    extensions: ['py', '', 'missing'],
+    hidden: true,
+  });
+  putLayout({ version: '0.9.8', settings: {} });
   assert.equal(await view.loadSavedLayout(), true);
-  assert.deepEqual(plugin.data.settings.excluded_attachment_extensions, []);
+  assert.deepEqual(plugin.data.settings.file_types, { mode: 'only', extensions: ['md'] });
 });
 
 test('file type control searches cached inventory, refreshes on reopen and bulk actions target matches', (t) => {
@@ -817,8 +940,8 @@ test('file type control searches cached inventory, refreshes on reopen and bulk 
   const parent = decorate(element());
   const refresh = t.mock.method(view, 'applyRefreshMode', () => {});
   const persist = t.mock.method(plugin, 'schedulePersist', () => {});
-  plugin.data.settings.excluded_attachment_extensions = ['missing'];
-  view.buildAttachmentFileTypesControl(parent);
+  plugin.data.settings.file_types = { mode: 'except', extensions: ['missing'] };
+  view.buildFileTypesControl(parent);
   const trigger = parent.children[1].children[0].children[0];
   assert.equal(trigger.tag, 'input');
   assert.equal(enumerate.mock.callCount(), 1, 'initial summary uses current inventory');
@@ -830,35 +953,58 @@ test('file type control searches cached inventory, refreshes on reopen and bulk 
     entries()
       .find((entry) => entry.suggestion.value === value)
       .itemEl.events.click({ preventDefault() {}, stopPropagation() {} });
-  assert.equal(formats().length, 3);
+  assert.equal(formats().length, 4);
   assert.deepEqual(
     formats().map((entry) => entry.suggestion.title),
-    ['No extension', '.pdf', '.png']
+    ['No extension', '.md', '.pdf', '.png']
   );
-  assert.equal(formats()[2].suggestion.count, 2);
+  assert.equal(formats()[3].suggestion.count, 2);
   assert(formats().every((entry) => entry.checkbox.checked));
   search.value = 'PnG';
   search.events.input();
   assert.equal(enumerate.mock.callCount(), 2);
   assert.equal(formats().length, 1);
-  select('none');
-  assert.deepEqual(plugin.data.settings.excluded_attachment_extensions, ['missing', 'png']);
+  assert.deepEqual(
+    entries()
+      .slice(-2)
+      .map((entry) => entry.suggestion.value),
+    ['only-matching', 'clear-all']
+  );
+  select('clear-all');
+  assert.deepEqual(plugin.data.settings.file_types, {
+    mode: 'only',
+    extensions: [],
+  });
   assert.equal(formats()[0].checkbox.checked, false);
-  select('all');
-  assert.deepEqual(plugin.data.settings.excluded_attachment_extensions, ['missing']);
+  assert.equal(search.value, 'PnG', 'filtered query stays visible while open');
+  select('only-matching');
+  assert.deepEqual(plugin.data.settings.file_types, {
+    mode: 'only',
+    extensions: ['png'],
+  });
+  assert.equal(formats()[0].checkbox.checked, true);
+  // Restore all except missing before toggling checkbox individually
+  plugin.data.settings.file_types = { mode: 'except', extensions: ['missing'] };
+  search.events.input();
   const checkbox = formats()[0].checkbox;
   checkbox.checked = false;
   checkbox.events.change();
-  assert.deepEqual(plugin.data.settings.excluded_attachment_extensions, ['missing', 'png']);
+  assert.deepEqual(plugin.data.settings.file_types, {
+    mode: 'except',
+    extensions: ['missing', 'png'],
+  });
   files = [{ extension: 'webp' }];
   view.closeInputSuggestMenu();
-  assert.equal(trigger.value, 'No extension, .pdf');
+  assert.equal(trigger.value, 'No extension, .md, .pdf');
   trigger.events.click();
   assert.equal(trigger.value, '');
   assert.equal(formats()[0].suggestion.title, '.webp');
   assert.equal(formats()[0].checkbox.checked, true);
   select('all');
-  assert.deepEqual(plugin.data.settings.excluded_attachment_extensions, ['missing', 'png']);
+  assert.deepEqual(plugin.data.settings.file_types, {
+    mode: 'except',
+    extensions: ['missing', 'png'],
+  });
   assert.equal(refresh.mock.callCount(), 4);
   assert.equal(persist.mock.callCount(), 4);
 });
@@ -1653,8 +1799,10 @@ test('old attachment controls are dropped from settings, rollback and node overr
     attachments_on_orbits: false,
   };
   const retained = {
+    version: '0.9.8',
     settings: {
       node_size_scale: 1.3,
+      edge_width_scale: 0.43,
       link_distance: 37,
       grid_line_width: 0.3,
       repel_strength: 200,
@@ -1662,9 +1810,13 @@ test('old attachment controls are dropped from settings, rollback and node overr
     },
     saved_layout_settings: {
       node_size_scale: 2,
+      edge_width_scale: 0.43,
       link_distance: 41,
       grid_step: 30,
       grid_line_width: 0.5,
+      file_types: { mode: 'only', extensions: ['md'] },
+      self_links: { mode: 'only', extensions: ['md'] },
+      link_groups: [],
     },
     pins: { 'alpha.md': { x: 25, y: 40, mode: 'grid' } },
     orbit_pins: { 'image.png': { anchor_id: 'alpha.md', radius: 71, angle: 1.2 } },
@@ -1677,6 +1829,8 @@ test('old attachment controls are dropped from settings, rollback and node overr
   };
   const old = {
     ...retained,
+    version: '0.9.4',
+    render_model: 2,
     settings: { ...retained.settings, ...legacy },
     saved_layout_settings: { ...retained.saved_layout_settings, ...legacy },
     node_visual_settings: {
@@ -1703,7 +1857,7 @@ test('old attachment controls are dropped from settings, rollback and node overr
   assert.deepEqual(written.node_visual_settings, expected.node_visual_settings);
 });
 
-test('unlinked attachments require both flags and remain subject to orphan filtering', (t) => {
+test('unified orphan filtering, self_links, and cross-link groups govern all formats consistently', (t) => {
   const { plugin, app } = fixture(t);
   const files = [
     { path: 'alpha.md', basename: 'alpha', extension: 'md' },
@@ -1714,52 +1868,55 @@ test('unlinked attachments require both flags and remain subject to orphan filte
   ];
   app.vault.getMarkdownFiles = () => files.slice(0, 2);
   app.vault.getAbstractFileByPath = (path) => files.find((file) => file.path === path);
-  const enumerate = t.mock.fn(() => files);
-  app.vault.getFiles = enumerate;
+  app.vault.getFiles = () => files;
   app.metadataCache.getFileCache = () => ({});
   app.metadataCache.resolvedLinks = { 'alpha.md': { 'linked.png': 1 } };
   const collect = () => Object.getPrototypeOf(plugin).collectGraphData.call(plugin);
-  for (const hide_attachments of [true, false]) {
-    for (const include_unlinked_attachments of [false, true]) {
-      for (const hide_orphans of [true, false]) {
-        Object.assign(plugin.data.settings, {
-          hide_attachments,
-          include_unlinked_attachments,
-          hide_orphans,
-        });
-        const before = enumerate.mock.callCount();
-        const graph = collect();
-        const includeAll = !hide_attachments && include_unlinked_attachments;
-        assert.equal(enumerate.mock.callCount() - before, Number(includeAll));
-        const expected = hide_orphans ? [] : ['alpha.md', 'upper.MD'];
-        if (!hide_attachments) {
-          if (hide_orphans) expected.push('alpha.md');
-          expected.push('linked.png');
-          if (includeAll) expected.push('assets/unused.PDF', 'LICENSE');
-        }
-        assert.deepEqual(graph.nodes.map((node) => node.id).sort(), expected.sort());
-        assert.deepEqual(
-          graph.edges,
-          hide_attachments ? [] : [{ source: 'alpha.md', target: 'linked.png' }]
-        );
-        for (const node of graph.nodes) {
-          assert.equal(node.meta.isAttachment, !node.id.toLowerCase().endsWith('.md'));
-        }
-      }
-    }
-  }
+
+  // Default: only md visible, orphans hidden -> 0 nodes (since alpha.md only links to png which is hidden)
+  assert.deepEqual(collect().nodes, []);
+
+  // All formats visible + cross-linked [md, png], orphans hidden -> only alpha.md and linked.png
+  Object.assign(plugin.data.settings, {
+    file_types: { mode: 'except', extensions: [] },
+    self_links: { mode: 'only', extensions: ['md'] },
+    link_groups: [{ extensions: ['md', 'png'] }],
+    hide_orphans: true,
+  });
+  let graph = collect();
+  assert.deepEqual(graph.nodes.map((n) => n.id).sort(), ['alpha.md', 'linked.png']);
+  assert.deepEqual(graph.edges, [{ source: 'alpha.md', target: 'linked.png' }]);
+
+  // Separate single-extension entries ([md] and [png]) keep formats unlinked from each other
+  plugin.data.settings.link_groups = [{ extensions: ['md'] }, { extensions: ['png'] }];
+  plugin.data.settings.hide_orphans = false;
+  graph = collect();
+  assert.equal(graph.edges.length, 0);
+  assert.deepEqual(graph.nodes.map((n) => n.id).sort(), [
+    'LICENSE',
+    'alpha.md',
+    'assets/unused.PDF',
+    'linked.png',
+    'upper.MD',
+  ]);
 });
 
-test('Existing files only hides links to missing notes and attachments', (t) => {
+test('Existing files only hides links to missing notes and non-Markdown files', (t) => {
   const { plugin, app } = fixture(t);
   const files = [{ path: 'alpha.md', basename: 'alpha', extension: 'md' }];
+  app.vault.getFiles = () => files;
   app.vault.getMarkdownFiles = () => files;
   app.vault.getAbstractFileByPath = (path) => files.find((file) => file.path === path);
   app.metadataCache.getFileCache = () => ({});
   app.metadataCache.resolvedLinks = { 'alpha.md': {} };
   app.metadataCache.unresolvedLinks = { 'alpha.md': { 'Missing note': 1, 'missing.png': 1 } };
   const collect = () => Object.getPrototypeOf(plugin).collectGraphData.call(plugin);
-  Object.assign(plugin.data.settings, { hide_attachments: false, hide_orphans: false });
+  Object.assign(plugin.data.settings, {
+    file_types: { mode: 'except', extensions: [] },
+    self_links: { mode: 'only', extensions: ['md'] },
+    link_groups: [{ extensions: ['md', 'png'] }],
+    hide_orphans: false,
+  });
 
   plugin.data.settings.existing_files_only = true;
   assert.deepEqual(
@@ -1770,11 +1927,11 @@ test('Existing files only hides links to missing notes and attachments', (t) => 
   plugin.data.settings.existing_files_only = false;
   const graph = collect();
   assert.deepEqual(
-    graph.nodes.map((node) => [node.id, node.label, node.meta.isAttachment]),
+    graph.nodes.map((node) => [node.id, node.label, node.meta.fileType]),
     [
-      ['alpha.md', 'alpha', false],
-      ['Missing note', 'Missing note', false],
-      ['missing.png', 'missing.png', true],
+      ['alpha.md', 'alpha', 'md'],
+      ['Missing note', 'Missing note', 'md'],
+      ['missing.png', 'missing.png', 'png'],
     ]
   );
   assert.deepEqual(graph.edges, [
@@ -1783,35 +1940,58 @@ test('Existing files only hides links to missing notes and attachments', (t) => 
   ]);
 });
 
-test('include unlinked attachments defaults off, normalizes and round-trips per layout', async (t) => {
+test('self_links and link_groups round-trip per layout cleanly', async (t) => {
   const { plugin, view, writes, putLayout } = fixture(t);
-  assert.equal(plugin.data.settings.include_unlinked_attachments, false);
-  assert.equal(
-    plugin.normalizeData({ settings: { include_unlinked_attachments: 1 } }).settings
-      .include_unlinked_attachments,
-    true
-  );
-  assert.equal(
-    plugin.normalizeData({ settings: { include_unlinked_attachments: null } }).settings
-      .include_unlinked_attachments,
-    false
-  );
-  plugin.data.settings.include_unlinked_attachments = true;
+  assert.deepEqual(plugin.data.settings.self_links, { mode: 'only', extensions: ['md'] });
+  assert.deepEqual(plugin.data.settings.link_groups, []);
+  plugin.data.settings.self_links = { mode: 'only', extensions: ['md', 'go'], hidden: true };
+  plugin.data.settings.link_groups = [
+    { extensions: ['md', 'go'] },
+    { extensions: ['html', 'css'], hidden: true },
+  ];
   assert.equal(await view.saveCurrentLayout(), true);
   const saved = JSON.parse(writes.at(-1).contents);
-  assert.equal(saved.settings.include_unlinked_attachments, true);
-  assert.equal(saved.saved_layout_settings.include_unlinked_attachments, true);
-  plugin.data.settings.include_unlinked_attachments = false;
+  assert.deepEqual(saved.settings.self_links, {
+    mode: 'only',
+    extensions: ['md', 'go'],
+    hidden: true,
+  });
+  assert.deepEqual(saved.saved_layout_settings.self_links, {
+    mode: 'only',
+    extensions: ['md', 'go'],
+    hidden: true,
+  });
+  assert.deepEqual(saved.settings.link_groups, [
+    { extensions: ['md', 'go'] },
+    { extensions: ['html', 'css'], hidden: true },
+  ]);
+  assert.deepEqual(saved.saved_layout_settings.link_groups, [
+    { extensions: ['md', 'go'] },
+    { extensions: ['html', 'css'], hidden: true },
+  ]);
+  plugin.data.settings.self_links = { mode: 'only', extensions: [] };
+  plugin.data.settings.link_groups = [];
   assert.equal(await view.loadSavedLayout(), true);
-  assert.equal(plugin.data.settings.include_unlinked_attachments, true);
-  putLayout({ settings: {} });
+  assert.deepEqual(plugin.data.settings.self_links, {
+    mode: 'only',
+    extensions: ['md', 'go'],
+    hidden: true,
+  });
+  assert.deepEqual(plugin.data.settings.link_groups, [
+    { extensions: ['md', 'go'] },
+    { extensions: ['html', 'css'], hidden: true },
+  ]);
+  putLayout({ version: '0.9.8', settings: {} });
   assert.equal(await view.loadSavedLayout(), true);
-  assert.equal(plugin.data.settings.include_unlinked_attachments, false);
+  assert.deepEqual(plugin.data.settings.self_links, { mode: 'only', extensions: ['md'] });
+  assert.deepEqual(plugin.data.settings.link_groups, []);
 });
 
-test('Other files toggles (Show other files / Include unlinked), always-visible File types, and header gear popover work cleanly', (t) => {
+test('Files tab renders File types and File links inside Files, and Cross-type link groups below cleanly', (t) => {
   const { plugin, view } = fixture(t);
-  const fileTypes = t.mock.method(view, 'buildAttachmentFileTypesControl', () => {});
+  const fileTypes = t.mock.method(view, 'buildFileTypesControl', () => {});
+  const selfLinks = t.mock.method(view, 'buildSelfLinksControl', () => ({ headerRow: element() }));
+  const linkGroups = t.mock.method(view, 'buildLinkGroupsControl', () => {});
   view.sidePanelEl = element();
   view.sidePanelOpen = true;
   for (const method of [
@@ -1828,52 +2008,33 @@ test('Other files toggles (Show other files / Include unlinked), always-visible 
   const refresh = t.mock.method(view, 'applyRefreshMode', () => {});
   const persist = t.mock.method(plugin, 'schedulePersist', () => {});
 
-  plugin.data.settings.hide_attachments = true;
-  plugin.data.settings.include_unlinked_attachments = false;
   Object.getPrototypeOf(view).buildSidePanel.call(view);
 
+  assert.equal(fileTypes.mock.callCount(), 1, 'File types control rendered');
+  assert.equal(selfLinks.mock.callCount(), 1, 'File links control rendered');
+  assert.equal(linkGroups.mock.callCount(), 1, 'Cross-type link groups control rendered');
+  const filesTab = view.settingsTabs.get('files').panel;
+  assert.deepEqual(
+    filesTab.children.map((section) => section.children[0].text),
+    ['Files', 'Cross-type link groups', 'Custom lists']
+  );
   assert.equal(
-    fileTypes.mock.callCount(),
-    1,
-    'File types remains visible even when Show other files is off'
+    view.sideControls.has('show_code_links'),
+    false,
+    'no separate show_file_links toggle'
   );
-  const showOther = view.sideControls.get('hide_attachments');
-  const includeUnlinked = view.sideControls.get('include_unlinked_attachments');
-  assert.ok(
-    showOther?.input && includeUnlinked?.input,
-    'both Other files toggles are always rendered'
+  assert.equal(
+    view.sideControls.has('hide_attachments'),
+    false,
+    'no legacy hide_attachments toggle'
   );
-  const showOtherSetAttr = t.mock.method(showOther.input, 'setAttr');
-  const includeUnlinkedSetAttr = t.mock.method(includeUnlinked.input, 'setAttr');
-  assert.equal(showOther.toUiValue(plugin.data.settings.hide_attachments), false);
-  assert.equal(includeUnlinked.toUiValue(plugin.data.settings.include_unlinked_attachments), false);
 
-  includeUnlinked.input.events.click();
-  assert.equal(plugin.data.settings.include_unlinked_attachments, true);
-  assert.equal(plugin.data.settings.hide_attachments, false);
-  assert.deepEqual(showOtherSetAttr.mock.calls.at(-1).arguments, [
-    'aria-label',
-    'Show other files: on',
-  ]);
-  assert.deepEqual(includeUnlinkedSetAttr.mock.calls.at(-1).arguments, [
-    'aria-label',
-    'Include unlinked: on',
-  ]);
+  const showOrphans = view.sideControls.get('hide_orphans');
+  assert.ok(showOrphans?.input);
+  showOrphans.input.events.click();
+  assert.equal(plugin.data.settings.hide_orphans, false);
   assert.deepEqual(refresh.mock.calls[0].arguments, ['data']);
   assert.equal(persist.mock.callCount(), 1);
-
-  showOther.input.events.click();
-  assert.equal(plugin.data.settings.hide_attachments, true);
-  assert.equal(
-    plugin.data.settings.include_unlinked_attachments,
-    true,
-    'turning Show other files off preserves include_unlinked_attachments preference'
-  );
-  assert.deepEqual(showOtherSetAttr.mock.calls.at(-1).arguments, [
-    'aria-label',
-    'Show other files: off',
-  ]);
-  assert.equal(includeUnlinked.toUiValue(plugin.data.settings.include_unlinked_attachments), true);
 
   assert.equal(view.gearMenuOpen, false);
   assert.equal(view.gearPopoverEl.hidden, true);
@@ -1923,10 +2084,8 @@ test('excluded types remain excluded after disappearing and returning while new 
   app.vault.getAbstractFileByPath = (path) => [note, ...attachments].find((f) => f.path === path);
   app.metadataCache.getFileCache = () => ({});
   Object.assign(plugin.data.settings, {
-    hide_attachments: false,
-    include_unlinked_attachments: true,
+    file_types: { mode: 'except', extensions: ['png', ''] },
     hide_orphans: false,
-    excluded_attachment_extensions: ['png', ''],
   });
   const collect = () => Object.getPrototypeOf(plugin).collectGraphData.call(plugin);
   assert.deepEqual(
@@ -1940,7 +2099,7 @@ test('excluded types remain excluded after disappearing and returning while new 
       .sort(),
     ['new.PDF', 'note.md']
   );
-  assert.deepEqual(plugin.data.settings.excluded_attachment_extensions, ['png', '']);
+  assert.deepEqual(plugin.data.settings.file_types, { mode: 'except', extensions: ['png', ''] });
   attachments.push(file('returned.png', 'png'), file('README', ''));
   assert.deepEqual(
     collect()
@@ -2022,39 +2181,52 @@ test('new visuals default safely, normalize and round-trip layouts without losin
   assert.equal(invalid.settings.strong_pull_multiplier, 20);
 });
 
-test('two saved layouts restore independent attachment visibility and exclusions', async (t) => {
+test('two saved layouts restore independent file_types, self_links, link_groups, and hide_orphans', async (t) => {
   const { plugin, view } = fixture(t);
   Object.assign(plugin.data.settings, {
-    hide_attachments: false,
-    include_unlinked_attachments: true,
-    excluded_attachment_extensions: ['png', ''],
+    file_types: { mode: 'except', extensions: ['png', ''] },
+    self_links: { mode: 'only', extensions: ['md', 'go'] },
+    link_groups: [{ extensions: ['md', 'go'] }, { extensions: ['go', 'py'] }],
+    hide_orphans: false,
   });
   assert.equal(await view.saveCurrentLayout({ silent: true }), true);
   plugin.data.active_layout_name = 'other.json';
   Object.assign(plugin.data.settings, {
-    hide_attachments: true,
-    include_unlinked_attachments: false,
-    excluded_attachment_extensions: ['pdf'],
+    file_types: { mode: 'only', extensions: ['md'] },
+    self_links: { mode: 'only', extensions: ['md'], hidden: true },
+    link_groups: [{ extensions: ['md', 'png'] }],
+    hide_orphans: true,
   });
   assert.equal(await view.saveCurrentLayout({ silent: true }), true);
-  for (const [name, hide, unlinked, excluded] of [
-    ['data.json', false, true, ['png', '']],
-    ['other.json', true, false, ['pdf']],
-    ['data.json', false, true, ['png', '']],
+  for (const [name, ft, sl, lg, orphans] of [
+    [
+      'data.json',
+      { mode: 'except', extensions: ['png', ''] },
+      { mode: 'only', extensions: ['md', 'go'] },
+      [{ extensions: ['md', 'go'] }, { extensions: ['go', 'py'] }],
+      false,
+    ],
+    [
+      'other.json',
+      { mode: 'only', extensions: ['md'] },
+      { mode: 'only', extensions: ['md'], hidden: true },
+      [{ extensions: ['md', 'png'] }],
+      true,
+    ],
   ]) {
     plugin.data.active_layout_name = name;
     assert.equal(await view.loadSavedLayout({ silent: true }), true);
-    assert.equal(plugin.data.settings.hide_attachments, hide);
-    assert.equal(plugin.data.settings.include_unlinked_attachments, unlinked);
-    assert.deepEqual(plugin.data.settings.excluded_attachment_extensions, excluded);
+    assert.deepEqual(plugin.data.settings.file_types, ft);
+    assert.deepEqual(plugin.data.settings.self_links, sl);
+    assert.deepEqual(plugin.data.settings.link_groups, lg);
+    assert.equal(plugin.data.settings.hide_orphans, orphans);
   }
 });
 
-test('stored Selection and Sets tabs open as Files', (t) => {
+test('stored Selection and Sets tabs migrate to Files on load', (t) => {
   for (const legacyTab of ['selection', 'sets']) {
-    const { plugin } = fixture(t, { view_state: { settings_tab: legacyTab } });
+    const { plugin } = fixture(t, { version: '0.0.0', view_state: { settings_tab: legacyTab } });
     assert.equal(plugin.data.view_state.settings_tab, 'files');
-    plugin.data.view_state.settings_tab = legacyTab;
     assert.equal(plugin.getSettingsTab(), 'files');
   }
 });
@@ -2204,7 +2376,7 @@ test('Filters edit blacklist and whitelist as one list with modes and a hidden t
   const modeMenu = openMenu(rows[0]);
   assert.deepEqual(
     modeMenu.items.map((item) => item.title || '-'),
-    ['Mode', '-', 'Delete rule']
+    ['Mode', 'Duplicate rule', '-', 'Delete rule']
   );
   const all = (el) => [el, ...el.children.flatMap(all)];
   const toggle = all(modeMenu.items[0].dom).find((el) => el.attr?.role === 'switch');
@@ -2245,6 +2417,71 @@ test('Filters edit blacklist and whitelist as one list with modes and a hidden t
     plugin.data.whitelist.map((rule) => rule.query),
     ['name:alpha']
   );
+
+  const originalFilterId = rows[0].id;
+  const dupRule = openMenu(rows[0]).items.find((item) => item.title === 'Duplicate rule');
+  assert.equal(dupRule.icon, 'copy');
+  dupRule.callback();
+  assert.deepEqual(
+    rows.map((row) => [row.mode, row.queryInput.value]),
+    [
+      ['whitelist', 'name:alpha'],
+      ['whitelist', 'name:alpha'],
+      ['blacklist', 'name:gamma'],
+      ['blacklist', ''],
+    ]
+  );
+  assert.notEqual(rows[1].id, originalFilterId);
+  assert.deepEqual(plugin.data.view_state.filter_order, [rows[0].id, rows[1].id, rows[2].id]);
+  assert.deepEqual(
+    plugin.data.whitelist.map((rule) => rule.query),
+    ['name:alpha', 'name:alpha']
+  );
+});
+
+test('Duplicate group clones query, color, hidden flag, and visual settings right below the source', (t) => {
+  const { view, plugin } = fixture(t, {
+    groups: [
+      {
+        id: 'g1',
+        query: 'name:alpha',
+        color: '#f5e0a0',
+        hidden: true,
+        settings: { node_shape: 'triangle', strong_pull: true, strong_pull_multiplier: 5 },
+      },
+      { id: 'g2', query: 'name:beta', color: '#102030' },
+    ],
+  });
+  const section = element();
+  view.buildGroupEditorSection(section);
+  const rows = view.groupEditorRows;
+  view.groupSoloState = { row: rows[0], hiddenByRow: new Map([[rows[0], true]]) };
+  const { obsidian } = require('./helpers/obsidian.cjs');
+  let menu;
+  obsidian.Menu.prototype.showAtMouseEvent = function () {
+    menu = this;
+  };
+  t.after(() => delete obsidian.Menu.prototype.showAtMouseEvent);
+  rows[0].button.getBoundingClientRect = () => ({ left: 0, bottom: 0 });
+  rows[0].button.events.click({ preventDefault() {} });
+  const itemTitles = menu.items.map((item) => item.title || '-');
+  assert.deepEqual(itemTitles.slice(-4), ['-', 'Duplicate group', '-', 'Delete group']);
+  const dupGroup = menu.items.find((item) => item.title === 'Duplicate group');
+  assert.equal(dupGroup.icon, 'copy');
+  dupGroup.callback();
+  assert.equal(view.groupSoloState, null);
+  assert.equal(rows.length, 4);
+  assert.deepEqual(
+    rows.slice(0, 3).map((row) => row.queryInput.value),
+    ['name:alpha', 'name:alpha', 'name:beta']
+  );
+  assert.equal(plugin.data.groups.length, 3);
+  assert.notEqual(plugin.data.groups[1].id, 'g1');
+  assert.deepEqual(
+    { ...plugin.data.groups[1], id: 'same' },
+    { ...plugin.data.groups[0], id: 'same' }
+  );
+  assert.strictEqual(rows[1].row, section.children[0].children[2]);
 });
 
 test('annotations hitTest handles plain text labels without frames, normalizes legacy border fields off, and omits Frame toggle in editor', (t) => {
@@ -2393,11 +2630,11 @@ test('selection context menu adds Link selected / Unlink selected and node linki
   view.app.vault.getFiles = () => vaultFiles;
   view.app.vault.getAbstractFileByPath = (p) => vaultFiles.find((f) => f.path === p) || null;
   plugin.collectGraphData = Object.getPrototypeOf(plugin).collectGraphData.bind(plugin);
-  plugin.data.settings.hide_attachments = false;
+  plugin.data.settings.file_types = { mode: 'except', extensions: [] };
   plugin.data.settings.hide_orphans = false;
   view.nodes = [
     { id: 'alpha.md', x: 0, y: 0, degree: 0 },
-    { id: 'src/app.py', x: 40, y: 0, degree: 0, meta: { isAttachment: true } },
+    { id: 'src/app.py', x: 40, y: 0, degree: 0, meta: { fileType: 'py' } },
   ];
   view.nodeById = new Map(view.nodes.map((n) => [n.id, n]));
   view.setNodeSelection(['alpha.md', 'src/app.py']);
@@ -2419,7 +2656,6 @@ test('selection context menu adds Link selected / Unlink selected and node linki
   unlinkItem.callback();
   assert.deepEqual(plugin.data.custom_links, []);
 
-  plugin.data.settings.include_unlinked_attachments = true;
   view.refreshFromVault({ keepCamera: true });
   view.canvasEl = Object.assign(element(), {
     getBoundingClientRect: () => ({ left: 0, top: 0, width: 400, height: 400 }),
@@ -2436,4 +2672,350 @@ test('selection context menu adds Link selected / Unlink selected and node linki
   });
   assert.equal(view.linkSourceNodeId, null);
   assert.deepEqual(plugin.data.custom_links, [{ source: 'alpha.md', target: 'src/app.py' }]);
+});
+
+test('classifyFileExtension buckets irregular suffixes into Other while preserving standard formats and ext:other queries', (t) => {
+  const {
+    OTHER_FILE_EXTENSION_KEY,
+    classifyFileExtension,
+    formatExtensionLabel,
+    buildCopyName,
+  } = require('../src/constants');
+  const { nodeMatchesParsedGroup } = loadSource('render.js');
+  assert.equal(classifyFileExtension(''), '');
+  assert.equal(classifyFileExtension('md'), 'md');
+  assert.equal(classifyFileExtension('7z'), '7z');
+  assert.equal(classifyFileExtension('sqlite3'), 'sqlite3');
+  assert.equal(classifyFileExtension('sha256'), 'sha256');
+  assert.equal(classifyFileExtension('c++'), 'c++');
+  assert.equal(classifyFileExtension('2026-01-29_111004'), OTHER_FILE_EXTENSION_KEY);
+  assert.equal(classifyFileExtension('2026-01-29_150412'), OTHER_FILE_EXTENSION_KEY);
+  assert.equal(classifyFileExtension('001'), OTHER_FILE_EXTENSION_KEY);
+  assert.equal(formatExtensionLabel(''), 'No extension');
+  assert.equal(formatExtensionLabel(OTHER_FILE_EXTENSION_KEY), 'Other');
+  assert.equal(formatExtensionLabel('py'), '.py');
+
+  const { plugin, app } = fixture(t);
+  const vaultFiles = [
+    { path: 'readme', basename: 'readme', extension: '' },
+    { path: 'dump.2026-01-29_111004', basename: 'dump', extension: '2026-01-29_111004' },
+    { path: 'snap.2026-01-29_150412', basename: 'snap', extension: '2026-01-29_150412' },
+    { path: 'archive.7z', basename: 'archive', extension: '7z' },
+    { path: 'db.sqlite3', basename: 'db', extension: 'sqlite3' },
+    { path: 'notes.md', basename: 'notes', extension: 'md' },
+  ];
+  app.vault.getFiles = () => vaultFiles;
+  app.vault.getMarkdownFiles = () => [vaultFiles[5]];
+  app.vault.getAbstractFileByPath = (p) => vaultFiles.find((f) => f.path === p) || null;
+  plugin.collectGraphData = Object.getPrototypeOf(plugin).collectGraphData.bind(plugin);
+  plugin.getAllVaultFiles = Object.getPrototypeOf(plugin).getAllVaultFiles.bind(plugin);
+  plugin.getFileExtensionInventory =
+    Object.getPrototypeOf(plugin).getFileExtensionInventory.bind(plugin);
+  plugin.buildNodeMetaByPath = Object.getPrototypeOf(plugin).buildNodeMetaByPath.bind(plugin);
+  plugin.buildGroupSuggestionIndex =
+    Object.getPrototypeOf(plugin).buildGroupSuggestionIndex.bind(plugin);
+  plugin.getGroupValueSuggestions =
+    Object.getPrototypeOf(plugin).getGroupValueSuggestions.bind(plugin);
+
+  assert.deepEqual(plugin.getFileExtensionInventory(), [
+    ['', 1],
+    [OTHER_FILE_EXTENSION_KEY, 2],
+    ['7z', 1],
+    ['md', 1],
+    ['sqlite3', 1],
+  ]);
+
+  const metaOther = plugin.buildNodeMetaByPath('dump.2026-01-29_111004', vaultFiles[1]);
+  assert.equal(metaOther.fileType, OTHER_FILE_EXTENSION_KEY);
+  assert.equal(
+    nodeMatchesParsedGroup(metaOther, plugin.parseGroupQuery('ext:other'), null, []),
+    true
+  );
+  assert.equal(
+    nodeMatchesParsedGroup(
+      metaOther,
+      plugin.parseGroupQuery(`ext:${OTHER_FILE_EXTENSION_KEY}`),
+      null,
+      []
+    ),
+    true
+  );
+  assert.equal(
+    nodeMatchesParsedGroup(metaOther, plugin.parseGroupQuery('ext:md'), null, []),
+    false
+  );
+  assert.deepEqual(plugin.getGroupValueSuggestions('ext', ''), ['7z', 'md', 'other', 'sqlite3']);
+
+  assert.equal(buildCopyName('Plan', ['Plan'], { maxLength: 300, fallback: 'List' }), 'Plan copy');
+  assert.equal(
+    buildCopyName('Plan copy', ['Plan', 'Plan copy'], { maxLength: 300, fallback: 'List' }),
+    'Plan copy 2'
+  );
+  assert.equal(
+    buildCopyName('work.json', ['work.json', 'work copy.json'], {
+      maxLength: 180,
+      fallback: 'layout',
+      extensionSuffix: '.json',
+    }),
+    'work copy 2.json'
+  );
+});
+
+test('Show orphans toggle shows and hides orphan repel sliders in Files tab', (t) => {
+  const { view, plugin } = settingsPanelFixture(t, { settings: { hide_orphans: true } });
+  t.mock.method(view, 'applyRefreshMode', () => {});
+  t.mock.method(plugin, 'schedulePersist', () => {});
+
+  assert.equal(view.orphanRepelControlsEl.hidden, true);
+  assert.equal(view.orphanRepelControlsEl.style.display, 'none');
+
+  const showOrphans = view.sideControls.get('hide_orphans');
+  showOrphans.input.events.click();
+  assert.equal(plugin.data.settings.hide_orphans, false);
+  assert.equal(view.orphanRepelControlsEl.hidden, false);
+  assert.equal(view.orphanRepelControlsEl.style.display, '');
+
+  showOrphans.input.events.click();
+  assert.equal(plugin.data.settings.hide_orphans, true);
+  assert.equal(view.orphanRepelControlsEl.hidden, true);
+  assert.equal(view.orphanRepelControlsEl.style.display, 'none');
+
+  plugin.data.settings.hide_orphans = false;
+  view.syncSidePanelControls();
+  assert.equal(view.orphanRepelControlsEl.hidden, false);
+  assert.equal(view.orphanRepelControlsEl.style.display, '');
+});
+
+test('unpositioned orphans spawn on an outer ring around linked nodes while preserving anchored coordinates', (t) => {
+  // 1. Fresh mixed graph load: orphans spawn outside linked bounding radius and preserve node order.
+  {
+    const { view } = fixture(t);
+    const linked = Array.from({ length: 10 }, (_, i) => ({ id: `l${i}.md`, label: `l${i}` }));
+    const orphans = Array.from({ length: 12 }, (_, i) => ({ id: `o${i}.md`, label: `o${i}` }));
+    const edges = [];
+    for (let i = 1; i < linked.length; i += 1) {
+      edges.push({ source: 'l0.md', target: linked[i].id });
+    }
+    const rawNodes = [orphans[0], ...linked, ...orphans.slice(1)];
+    view.nodeById = new Map();
+    view.nodes = [];
+    view.syncGraphRuntimeState({ nodes: rawNodes, edges });
+
+    assert.deepEqual(
+      view.nodes.map((node) => node.id),
+      rawNodes.map((node) => node.id),
+      'preserves rawNodes order'
+    );
+    const linkedNodes = view.nodes.filter((n) => n.id.startsWith('l'));
+    const xs = linkedNodes.map((n) => n.x).sort((a, b) => a - b);
+    const ys = linkedNodes.map((n) => n.y).sort((a, b) => a - b);
+    const med = (arr) =>
+      arr.length % 2
+        ? arr[arr.length >> 1]
+        : (arr[(arr.length >> 1) - 1] + arr[arr.length >> 1]) / 2;
+    const cx = med(xs);
+    const cy = med(ys);
+    const linkedMaxDist = Math.max(...linkedNodes.map((n) => Math.hypot(n.x - cx, n.y - cy)));
+    for (const node of view.nodes.filter((n) => n.id.startsWith('o'))) {
+      const dist = Math.hypot(node.x - cx, node.y - cy);
+      assert(
+        dist >= Math.max(220, linkedMaxDist + 140),
+        `fresh orphan ${node.id} dist=${dist.toFixed(1)} outside linkedMaxDist=${linkedMaxDist.toFixed(1)}`
+      );
+    }
+  }
+
+  // 2. Enabling orphans on an already settled offset linked graph spawns them around the linked cloud, not camera.
+  {
+    const { view } = fixture(t);
+    view.camera.x = 0;
+    view.camera.y = 0;
+    const oldLinked = Array.from({ length: 8 }, (_, i) => ({
+      id: `l${i}.md`,
+      label: `l${i}`,
+      x: 1200 + Math.cos((i / 8) * Math.PI * 2) * 180,
+      y: -800 + Math.sin((i / 8) * Math.PI * 2) * 180,
+      vx: 0,
+      vy: 0,
+      degree: 1,
+    }));
+    view.nodeById = new Map(oldLinked.map((n) => [n.id, n]));
+    view.nodes = oldLinked;
+    const rawNodes = [
+      ...oldLinked.map((n) => ({ id: n.id, label: n.label })),
+      { id: 'new_orphan_a.md', label: 'new_orphan_a' },
+      { id: 'new_orphan_b.md', label: 'new_orphan_b' },
+      { id: 'self_loop_orphan.md', label: 'self_loop_orphan' },
+      { id: 'dangling_edge_orphan.md', label: 'dangling_edge_orphan' },
+    ];
+    const edges = [
+      ...oldLinked.slice(1).map((n) => ({ source: 'l0.md', target: n.id })),
+      { source: 'self_loop_orphan.md', target: 'self_loop_orphan.md' },
+      { source: 'dangling_edge_orphan.md', target: 'missing.md' },
+    ];
+    view.syncGraphRuntimeState({ nodes: rawNodes, edges });
+
+    for (const id of [
+      'new_orphan_a.md',
+      'new_orphan_b.md',
+      'self_loop_orphan.md',
+      'dangling_edge_orphan.md',
+    ]) {
+      const node = view.nodeById.get(id);
+      const distToLinked = Math.hypot(node.x - 1200, node.y - -800);
+      assert(
+        distToLinked > 180 + 140,
+        `${id} should spawn outside offset linked cloud (dist=${distToLinked.toFixed(1)})`
+      );
+    }
+  }
+
+  // 3. Preserves pin, oldNode, saved_positions, and handles extreme outlier pin without blowing ring to 25000.
+  {
+    const { view, plugin } = fixture(t, {
+      pins: { 'pinned_orphan.md': { x: 15, y: 25 }, 'outlier_linked.md': { x: 25000, y: 0 } },
+      saved_positions: { 'saved_orphan.md': { x: 35, y: 45 } },
+    });
+    const oldNodes = Array.from({ length: 40 }, (_, i) => {
+      const ang = (i / 40) * Math.PI * 2;
+      const r = (i % 5) * 50 + 30;
+      return {
+        id: `c${i}.md`,
+        label: `c${i}`,
+        x: Math.cos(ang) * r,
+        y: Math.sin(ang) * r,
+        vx: 0,
+        vy: 0,
+        degree: 1,
+      };
+    });
+    oldNodes.push({
+      id: 'existing_orphan.md',
+      label: 'existing_orphan',
+      x: 55,
+      y: 65,
+      vx: 0,
+      vy: 0,
+      degree: 0,
+    });
+    view.nodeById = new Map(oldNodes.map((n) => [n.id, n]));
+    const rawNodes = [
+      ...oldNodes.map((n) => ({ id: n.id, label: n.label })),
+      { id: 'outlier_linked.md', label: 'outlier_linked' },
+      { id: 'pinned_orphan.md', label: 'pinned_orphan' },
+      { id: 'saved_orphan.md', label: 'saved_orphan' },
+      { id: 'fresh_orphan.md', label: 'fresh_orphan' },
+    ];
+    const edges = [
+      ...Array.from({ length: 39 }, (_, i) => ({ source: 'c0.md', target: `c${i + 1}.md` })),
+      { source: 'c0.md', target: 'outlier_linked.md' },
+    ];
+    plugin.data.settings.hide_orphans = false;
+    view.syncGraphRuntimeState({ nodes: rawNodes, edges });
+
+    assert.deepEqual(
+      { x: view.nodeById.get('pinned_orphan.md').x, y: view.nodeById.get('pinned_orphan.md').y },
+      { x: 15, y: 25 }
+    );
+    assert.deepEqual(
+      { x: view.nodeById.get('saved_orphan.md').x, y: view.nodeById.get('saved_orphan.md').y },
+      { x: 35, y: 45 }
+    );
+    assert.deepEqual(
+      {
+        x: view.nodeById.get('existing_orphan.md').x,
+        y: view.nodeById.get('existing_orphan.md').y,
+      },
+      { x: 55, y: 65 }
+    );
+    const freshDist = Math.hypot(
+      view.nodeById.get('fresh_orphan.md').x,
+      view.nodeById.get('fresh_orphan.md').y
+    );
+    assert(freshDist >= 350 && freshDist < 1200, `outlier-resistant ring dist=${freshDist}`);
+  }
+
+  // 4. Edge cases: 0 linked nodes, 2 close linked nodes, and direct createRuntimeNode without options.
+  {
+    const { view } = fixture(t);
+    view.nodeById = new Map();
+    view.syncGraphRuntimeState({
+      nodes: [
+        { id: 'solo0.md', label: 'solo0' },
+        { id: 'solo1.md', label: 'solo1' },
+      ],
+      edges: [],
+    });
+    for (const node of view.nodes) {
+      assert(Number.isFinite(node.x) && Number.isFinite(node.y), 'all-orphan finite spawn');
+    }
+
+    view.nodeById = new Map([
+      ['p0.md', { id: 'p0.md', label: 'p0', x: 100, y: 0, vx: 0, vy: 0, degree: 1 }],
+      ['p1.md', { id: 'p1.md', label: 'p1', x: 110, y: 0, vx: 0, vy: 0, degree: 1 }],
+    ]);
+    view.syncGraphRuntimeState({
+      nodes: [
+        { id: 'p0.md', label: 'p0' },
+        { id: 'p1.md', label: 'p1' },
+        { id: 'tiny_orphan.md', label: 'tiny_orphan' },
+      ],
+      edges: [{ source: 'p0.md', target: 'p1.md' }],
+    });
+    const tinyDist = Math.hypot(
+      view.nodeById.get('tiny_orphan.md').x - 105,
+      view.nodeById.get('tiny_orphan.md').y
+    );
+    assert(tinyDist >= 220, `2-node floor keeps orphan >= 220px away (${tinyDist.toFixed(1)})`);
+
+    const directNode = view.createRuntimeNode({ id: 'direct.md', label: 'direct' }, undefined, 0);
+    assert(Number.isFinite(directNode.x) && Number.isFinite(directNode.y));
+  }
+});
+
+test('toggling Show orphans on respawns unpinned orphans on the outer ring and wakes physics while forceSavedPositions restores saved positions', (t) => {
+  const { app, plugin, view } = fixture(t, {
+    hide_orphans: undefined,
+    pins: { 'pinned_orphan.md': { x: 18, y: 24, mode: 'exact' } },
+    saved_positions: {
+      'l0.md': { x: 400, y: -300 },
+      'l1.md': { x: 520, y: -300 },
+      'unpinned_orphan.md': { x: 0, y: 0 },
+      'pinned_orphan.md': { x: 0, y: 0 },
+    },
+    settings: { hide_orphans: true, layout_autosave: false },
+  });
+  const allFiles = ['l0.md', 'l1.md', 'unpinned_orphan.md', 'pinned_orphan.md'].map((path) => ({
+    path,
+    basename: path.replace('.md', ''),
+    extension: 'md',
+  }));
+  app.vault.getFiles = () => allFiles;
+  app.vault.getMarkdownFiles = () => allFiles;
+  app.vault.getAbstractFileByPath = (path) => allFiles.find((f) => f.path === path) || null;
+  app.metadataCache.getFileCache = () => ({});
+  app.metadataCache.resolvedLinks = { 'l0.md': { 'l1.md': 1 } };
+  plugin.collectGraphData = Object.getPrototypeOf(plugin).collectGraphData.bind(plugin);
+
+  view.refreshFromVault({ keepCamera: true, forceSavedPositions: true, skipLayoutKick: true });
+  assert.equal(view.nodes.length, 2, 'only linked nodes loaded initially while orphans hidden');
+  assert.equal(view.layoutPaused, true);
+
+  plugin.data.settings.hide_orphans = false;
+  view.refreshFromVault({ keepCamera: true, passive: true });
+  assert.equal(view.layoutPaused, false, 'revealing orphans wakes physics');
+
+  const unpinned = view.nodeById.get('unpinned_orphan.md');
+  const pinned = view.nodeById.get('pinned_orphan.md');
+  assert.deepEqual({ x: pinned.x, y: pinned.y }, { x: 18, y: 24 }, 'pinned orphan keeps pin');
+  const distFromLinkedMid = Math.hypot(unpinned.x - 460, unpinned.y - -300);
+  assert(
+    distFromLinkedMid >= 200,
+    `revealed orphan ignores stale saved position (0,0) and spawns outside linked graph (dist=${distFromLinkedMid.toFixed(1)})`
+  );
+
+  // Explicit layout load restores exact saved orphan position.
+  view.refreshFromVault({ keepCamera: true, forceSavedPositions: true, skipLayoutKick: true });
+  const restored = view.nodeById.get('unpinned_orphan.md');
+  assert.deepEqual({ x: restored.x, y: restored.y }, { x: 0, y: 0 });
 });

@@ -182,15 +182,86 @@ test('Find selects only matches; hover highlights neighbors and links in both mo
 
 test('Show connections control defaults off and updates the saved setting', (t) => {
   const { view, plugin } = fixture(t);
+  let frames = 0;
+  view.requestFrame = () => {
+    frames += 1;
+  };
   view.buildFindSection(element());
   const control = view.searchConnectionsToggleEl;
   assert.equal(plugin.getSettings().show_search_connections, false);
   control.events.click();
   assert.equal(plugin.getSettings().show_search_connections, true);
+  assert.equal(frames, 1);
   view.buildFindSection(element());
   assert.equal(plugin.getSettings().show_search_connections, true);
   view.searchConnectionsToggleEl.events.click();
   assert.equal(plugin.getSettings().show_search_connections, false);
+  assert.equal(frames, 2);
+});
+
+test('Show connections highlights neighbor nodes and links after quick-picking a node into Find', (t) => {
+  const { view, plugin } = fixture(t);
+  view.searchMode = 'find';
+  view.viewWidth = 600;
+  view.viewHeight = 400;
+  view.camera = { x: 0, y: 0, zoom: 1 };
+  view.nodes = [
+    { id: 'grafana.md', label: 'Grafana', x: 0, y: 0, degree: 1, meta: { path: 'grafana.md' } },
+    { id: 'metrics.md', label: 'Metrics', x: 20, y: 0, degree: 1, meta: { path: 'metrics.md' } },
+    { id: 'other.md', label: 'Other', x: 40, y: 0, degree: 0, meta: { path: 'other.md' } },
+  ];
+  view.nodeById = new Map(view.nodes.map((node) => [node.id, node]));
+  view.nodeMetaById = new Map(view.nodes.map((node) => [node.id, node.meta]));
+  view.neighborsById = new Map([
+    ['grafana.md', new Set(['metrics.md'])],
+    ['metrics.md', new Set(['grafana.md'])],
+  ]);
+  view.edges = [{ source: 'grafana.md', target: 'metrics.md' }];
+  view.searchInputEl = { value: 'name:' };
+
+  view.applySearchSelectionFromNode(view.nodes[0], { forceSource: 'name' });
+  assert.equal(view.getSearchHighlightNodeIds()?.has('grafana.md'), true);
+
+  const alphas = [];
+  const links = [];
+  const ctx = new Proxy(
+    {
+      globalAlpha: 1,
+      fill() {
+        alphas.push(this.globalAlpha);
+      },
+      stroke() {
+        links.push({ alpha: this.globalAlpha });
+      },
+      measureText() {
+        return { width: 0 };
+      },
+    },
+    {
+      get(target, key) {
+        return key in target ? target[key] : () => {};
+      },
+    }
+  );
+
+  plugin.data.settings.show_search_connections = false;
+  render.drawNodes(view, ctx);
+  links.length = 0;
+  render.drawEdges(view, ctx);
+  assert.equal(alphas[0], 1);
+  assert(alphas[1] < 1, 'neighbor stays dimmed when Show connections is off');
+  assert(alphas[2] < 1);
+  assert(links[0].alpha < 1, 'edge stays dimmed when Show connections is off');
+
+  plugin.data.settings.show_search_connections = true;
+  alphas.length = 0;
+  render.drawNodes(view, ctx);
+  links.length = 0;
+  render.drawEdges(view, ctx);
+  assert.equal(alphas[0], 1);
+  assert.equal(alphas[1], 1, 'neighbor highlights when Show connections is on');
+  assert(alphas[2] < 1, 'unrelated node stays dimmed');
+  assert.equal(links[0].alpha, 1, 'edge highlights when Show connections is on');
 });
 
 test('Find keeps every name match and preserves the query when committed', (t) => {
@@ -357,4 +428,109 @@ test('note text is read only after line: is used, and again when a note changes'
   assert.equal(reads.mock.callCount(), 2);
   await reads.mock.calls[1].result;
   assert.equal(matches('line:renamed'), true);
+});
+
+test('file-type:, ext: and type: aliases work in query suggestions and Search find/filter modes', (t) => {
+  const { plugin, view } = fixture(t);
+  const { OTHER_FILE_EXTENSION_KEY } = require('../src/constants');
+  plugin.groupSuggestionIndex = {
+    tags: new Set(),
+    paths: new Set(),
+    files: new Set(),
+    extensions: new Set(['md', 'py', 'other']),
+    sections: new Set(),
+    properties: new Map(),
+  };
+
+  assert(
+    view
+      .getQueryTypeSuggestions('type', { allowName: true, showWhenTyping: true })
+      .some((item) => item.value === 'file-type:'),
+    'typing type surfaces file-type: query option'
+  );
+  assert(
+    view
+      .getQueryTypeSuggestions('file-type', { allowName: true, showWhenTyping: true })
+      .some((item) => item.value === 'file-type:'),
+    'typing file-type surfaces file-type: query option'
+  );
+  for (const prefix of ['file-type:', 'ext:', 'type:']) {
+    const pack = view.getGroupQuerySuggestions(prefix);
+    assert.deepEqual(
+      pack.items.map((item) => item.value),
+      ['file-type:md', 'file-type:other', 'file-type:py'],
+      `${prefix} returns formatted extension suggestions`
+    );
+  }
+  assert.deepEqual(
+    view.getGroupQuerySuggestions('file-type:.py').items.map((item) => item.value),
+    ['file-type:py']
+  );
+  assert(
+    view
+      .getSearchSuggestionPack('name:file-type')
+      .items.some((item) => item.value === 'file-type:' && item.kind === 'source'),
+    'typing file-type inside Search surfaces file-type: source switch'
+  );
+
+  view.searchInputValue = 'name:';
+  view.buildFindSection(element());
+  const input = view.searchInputEl;
+  input.selectionStart = 4;
+  input.selectionEnd = 4;
+  let shownMenus = [];
+  view.searchSuggestSuppressUntilMs = 0;
+  view.contentEl.win.setTimeout = (fn) => fn();
+  view.showInputSuggestMenu = (_el, items, select, opts) => {
+    shownMenus.push({ title: opts?.title || '', items });
+    if (shownMenus.length === 1) select('file-type:', { kind: 'source' });
+  };
+  input.events.click();
+  assert.equal(shownMenus.length, 2);
+  assert.equal(shownMenus[0].title, 'Search options');
+  assert.deepEqual(
+    shownMenus[1].items.map((item) => item.value),
+    ['file-type:md', 'file-type:other', 'file-type:py'],
+    'choosing file-type: opens extension values immediately'
+  );
+  assert.equal(input.value, 'file-type:');
+
+  shownMenus = [];
+  input.selectionStart = input.value.length;
+  input.events.click();
+  assert.deepEqual(
+    shownMenus[0].items.map((item) => item.value),
+    ['file-type:md', 'file-type:other', 'file-type:py'],
+    'clicking empty file-type: shows extension values instead of Search options'
+  );
+
+  view.nodes = [
+    { id: 'doc.md', label: 'doc', meta: { path: 'doc.md', fileType: 'md' } },
+    { id: 'app.py', label: 'app', meta: { path: 'app.py', fileType: 'py' } },
+    {
+      id: 'dump.2026',
+      label: 'dump',
+      meta: { path: 'dump.2026', fileType: OTHER_FILE_EXTENSION_KEY },
+    },
+  ];
+  view.nodeById = new Map(view.nodes.map((node) => [node.id, node]));
+  view.nodeMetaById = new Map(view.nodes.map((node) => [node.id, node.meta]));
+
+  for (const [query, expected] of [
+    ['file-type:md', ['doc.md']],
+    ['ext:md', ['doc.md']],
+    ['file-type:py', ['app.py']],
+    ['ext:.py', ['app.py']],
+    ['type:py', ['app.py']],
+    ['file-type:other', ['dump.2026']],
+  ]) {
+    view.searchInputEl.value = query;
+    view.syncSearchMatchesLive();
+    assert.deepEqual([...view.searchMatchedNodeIds], expected, `find ${query}`);
+  }
+
+  view.searchMode = 'filter';
+  view.searchInputEl.value = 'file-type:py';
+  view.syncSearchMatchesLive();
+  assert.deepEqual([...view.getFilterVisibleNodeIds()], ['app.py']);
 });

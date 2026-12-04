@@ -1,5 +1,8 @@
 import { fail } from './api-errors.js';
 
+const MAX_LAYOUT_BACKUPS_PER_LAYOUT = 5;
+const MAX_LAYOUT_BACKUPS = 20;
+
 class LayoutApi {
   layoutName(raw) {
     if (
@@ -68,7 +71,68 @@ class LayoutApi {
     }
   }
 
-  async makeBackup(name, ensure = false) {
+  async pruneBackups(keepIds = new Set()) {
+    const adapter = this.plugin.app.vault.adapter;
+    const ids = await this.backupFiles();
+    if (ids.length <= MAX_LAYOUT_BACKUPS_PER_LAYOUT && ids.length <= MAX_LAYOUT_BACKUPS) return;
+    const entries = [];
+    for (const id of ids) {
+      let layout = null;
+      let createdAtMs = 0;
+      try {
+        const item = JSON.parse(await adapter.read(`${this.backupDir()}/${id}`));
+        if (
+          item?.format === 1 &&
+          typeof item.layout === 'string' &&
+          typeof item.contents === 'string'
+        ) {
+          layout = item.layout;
+          createdAtMs = Date.parse(item.createdAt) || 0;
+        }
+      } catch {
+        // Keep unparseable/foreign backup ordering deterministic via ID tie-break.
+      }
+      entries.push({ id, layout, createdAtMs });
+    }
+    entries.sort((a, b) => b.createdAtMs - a.createdAtMs || b.id.localeCompare(a.id));
+    const perLayout = new Map();
+    const keptIds = new Set();
+    let totalKept = 0;
+    for (const entry of entries) {
+      if (!keepIds.has(entry.id)) continue;
+      keptIds.add(entry.id);
+      totalKept += 1;
+      if (entry.layout) perLayout.set(entry.layout, (perLayout.get(entry.layout) || 0) + 1);
+    }
+    const toRemove = [];
+    for (const entry of entries) {
+      if (keptIds.has(entry.id)) continue;
+      const layoutCount = entry.layout ? perLayout.get(entry.layout) || 0 : 0;
+      if (
+        totalKept < MAX_LAYOUT_BACKUPS &&
+        (!entry.layout || layoutCount < MAX_LAYOUT_BACKUPS_PER_LAYOUT)
+      ) {
+        keptIds.add(entry.id);
+        totalKept += 1;
+        if (entry.layout) perLayout.set(entry.layout, layoutCount + 1);
+      } else {
+        toRemove.push(entry.id);
+      }
+    }
+    if (typeof adapter.remove !== 'function') return;
+    for (const removeId of toRemove) {
+      try {
+        const path = `${this.backupDir()}/${removeId}`;
+        if (typeof adapter.exists !== 'function' || (await adapter.exists(path))) {
+          await adapter.remove(path);
+        }
+      } catch {
+        // Pruning older backups must never invalidate a newly verified snapshot.
+      }
+    }
+  }
+
+  async makeBackup(name, ensure = false, options = {}) {
     const adapter = this.plugin.app.vault.adapter;
     if (!(await adapter.exists(this.plugin.getLayoutFileRelativePath(name))))
       fail('LAYOUT_NOT_FOUND', `Cannot back up missing layout: ${name}`);
@@ -93,6 +157,7 @@ class LayoutApi {
     await adapter.write(target, JSON.stringify(item));
     if ((await adapter.read(target)) !== JSON.stringify(item))
       fail('BACKUP_WRITE_FAILED', 'Backup verification failed.');
+    await this.pruneBackups(new Set([id, ...(options?.keepIds || [])]));
     return { backupId: id, layout: name, reused: false };
   }
 
@@ -226,6 +291,11 @@ class LayoutApi {
           validLayout: item.validLayout,
         });
     }
+    all.sort(
+      (a, b) =>
+        (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0) ||
+        b.backupId.localeCompare(a.backupId)
+    );
     const offset = args.offset || 0,
       limit = args.limit || 100;
     return {
@@ -242,7 +312,7 @@ class LayoutApi {
     await this.plugin.runLayoutFileOperation(async () => {
       this.resolve(args, true);
       if (await this.plugin.app.vault.adapter.exists(this.plugin.getLayoutFileRelativePath(name)))
-        await this.makeBackup(name, true);
+        await this.makeBackup(name, true, { keepIds: [args.backupId] });
       this.resolve(args, true);
       if (!(await this.plugin.writeLayoutFileData(name, JSON.parse(item.contents))))
         fail('LAYOUT_WRITE_FAILED', 'Restore failed; original backup retained.');
@@ -262,4 +332,4 @@ class LayoutApi {
     return { ...this.state(view), restored: name, backupId: args.backupId };
   }
 }
-export { LayoutApi };
+export { LayoutApi, MAX_LAYOUT_BACKUPS, MAX_LAYOUT_BACKUPS_PER_LAYOUT };

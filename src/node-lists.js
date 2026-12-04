@@ -1,3 +1,5 @@
+import { buildCopyName } from './constants.js';
+
 const MAX_MEMBERS = 100000;
 const membershipCache = new WeakMap();
 
@@ -112,7 +114,11 @@ class NodeListStore {
 
   update({ action, listId, name, nodeIds, position }) {
     return this.transact((lists) => {
-      if (action === 'create' || action === 'rename') {
+      if (
+        action === 'create' ||
+        action === 'rename' ||
+        (action === 'duplicate' && name !== undefined)
+      ) {
         if (typeof name !== 'string' || !name.trim() || name.length > 300)
           throw new Error('Enter a list name (up to 300 characters).');
       }
@@ -127,6 +133,20 @@ class NodeListStore {
       const index = lists.findIndex((list) => list.id === listId);
       if (index < 0) throw new Error('Node list not found.');
       const list = lists[index];
+      if (action === 'duplicate') {
+        const copyName =
+          name === undefined
+            ? buildCopyName(
+                list.name,
+                lists.map((entry) => entry.name),
+                { maxLength: 300, fallback: 'List' }
+              )
+            : name.trim();
+        const id = listIdFromName(copyName, lists);
+        const copy = { id, name: copyName, nodeIds: [...list.nodeIds] };
+        lists.splice(index + 1, 0, copy);
+        return copy;
+      }
       if (action === 'delete') {
         lists.splice(index, 1);
         return null;

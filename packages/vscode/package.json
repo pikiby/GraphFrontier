@@ -2,9 +2,9 @@
   "name": "graphfrontier-vscode",
   "displayName": "GraphFrontier",
   "description": "Interactive graph workspace for Markdown and codebase vaults with layout saving, pinning, subgraphs, local graph sidebar, and MCP.",
-  "version": "0.9.7",
+  "version": "0.9.8",
   "publisher": "pikiby",
-  "license": "MIT",
+  "license": "Elastic-2.0",
   "repository": {
     "type": "git",
     "url": "https://github.com/pikiby/GraphFrontier.git",

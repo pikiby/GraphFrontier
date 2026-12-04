@@ -76,6 +76,9 @@ function extensionHostPlugin() {
         contents: 'export const Platform = { isDesktop: true, isDesktopApp: true };',
         loader: 'js',
       }));
+      build.onResolve({ filter: /\/dist\/links-node\.cjs$/ }, () => ({
+        path: path.join(GF_ROOT, 'src', 'links', 'languages', 'documents.js'),
+      }));
       build.onResolve({ filter: /^vscode$|^node:/ }, (args) => ({
         path: args.path,
         external: true,

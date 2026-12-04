@@ -1,8 +1,14 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { fixture, loadSource, element, notices } = require('./helpers/obsidian.cjs');
-const { PREFIX, GRAVITY_CORE_RADIUS, darkEnergyNodes, getDarkEnergyTargets, applyDarkEnergyForce } =
-  loadSource('dark-energy.js');
+const {
+  PREFIX,
+  GRAVITY_CORE_RADIUS,
+  MAX_GRAVITY_STRENGTH,
+  darkEnergyNodes,
+  getDarkEnergyTargets,
+  applyDarkEnergyForce,
+} = loadSource('dark-energy.js');
 const { DarkEnergyModal } = loadSource('dark-energy-modal.js');
 const { buildNodeContextMenu } = loadSource('node-context-menu.js');
 
@@ -39,13 +45,14 @@ function setup(t, items = [center()]) {
       meta: {
         path: 'Folder/one.md',
         fileName: 'One',
+        fileType: 'md',
         tags: ['database'],
         lines: ['select one'],
         sections: ['Introduction'],
         properties: new Map([['status', ['active']]]),
       },
     },
-    { id: 'other.md', label: 'Other', meta: { path: 'other.md', tags: [] } },
+    { id: 'other.md', label: 'Other', meta: { path: 'other.md', fileType: 'png', tags: [] } },
     ...darkEnergyNodes(f.plugin.data.dark_energy),
   ];
   f.view.refreshFromVault({ keepCamera: true });
@@ -70,6 +77,18 @@ test('dark energy normalization preserves valid settings and rejects invalid ide
   assert.equal(data.dark_energy.length, 1);
   assert.equal(data.dark_energy[0].strength, 10);
   assert.equal(data.dark_energy[0].x, 0);
+  for (const [strength, expected] of [
+    [undefined, 10],
+    [Infinity, 10],
+    [-5, 0],
+    [800, MAX_GRAVITY_STRENGTH],
+    [250, 250],
+  ]) {
+    assert.equal(
+      plugin.normalizeData({ dark_energy: [center({ strength })] }).dark_energy[0].strength,
+      expected
+    );
+  }
   for (const [repulsion, expected] of [
     [undefined, 0],
     [Infinity, 0],
@@ -90,6 +109,8 @@ test('all search query types use the existing matcher and union rules without du
     'name:One',
     'path:Folder/',
     'file:One',
+    'ext:md',
+    'type:md',
     'tag:database',
     'line:select',
     'section:Intro',
@@ -311,7 +332,7 @@ test('compact gravity editor uses sidebar slider styles and saves the slider val
   repelSlider.events.input();
   assert.equal(slider.cls, 'graphfrontier-sidepanel-slider');
   assert.equal(slider.min, '0');
-  assert.equal(slider.max, '100');
+  assert.equal(slider.max, String(MAX_GRAVITY_STRENGTH));
   const value = els.find((el) => el.cls === 'graphfrontier-sidepanel-value');
   const setText = t.mock.method(value, 'setText');
   slider.value = '25';
@@ -502,7 +523,6 @@ test('gravity well holds single and clustered nodes in an open halo without over
       repel_radius: 535,
       center_strength: 0,
       base_link_strength: 0,
-      damping: 0.1,
       layout_autosave: false,
     },
   });
@@ -511,7 +531,6 @@ test('gravity well holds single and clustered nodes in an open halo without over
     repel_radius: 535,
     center_strength: 0,
     base_link_strength: 0,
-    damping: 0.1,
   });
   cluster.graph.nodes = [
     ...Array.from({ length: 30 }, (_, i) => ({
@@ -551,4 +570,91 @@ test('gravity well holds single and clustered nodes in an open halo without over
     minPairDist > 12,
     `expected clustered nodes not to collapse on each other (minPair=${minPairDist.toFixed(1)})`
   );
+});
+
+test('high gravity strength (500) scales attraction to 4.0 and overpowers max center_strength (100)', (t) => {
+  const { view, node } = setup(t, [
+    center({ x: 800, y: 0, queries: ['ext:md'], strength: MAX_GRAVITY_STRENGTH, repulsion: 0 }),
+  ]);
+  const centerNode = view.nodeById.get(center().id);
+  centerNode.x = 100000;
+  const maxAccel = { ax: 0, ay: 0 };
+  applyDarkEnergyForce(view, node, maxAccel, getDarkEnergyTargets(view));
+  assert.equal(maxAccel.ax, 4, 'strength=500 raises pull cap to 4.0 (> maxCenterForce=1.6)');
+
+  // Run full simulation with max center_strength=100 pulling toward (0,0) while gravity pulls toward (800,0).
+  const sim = fixture(t, {
+    dark_energy: [center({ x: 800, y: 0, queries: ['ext:md'], strength: MAX_GRAVITY_STRENGTH })],
+    settings: {
+      repel_strength: 51,
+      repel_radius: 265,
+      center_strength: 100,
+      base_link_strength: 0,
+      layout_autosave: false,
+    },
+  });
+  Object.assign(sim.plugin.data.settings, {
+    repel_strength: 51,
+    repel_radius: 265,
+    center_strength: 100,
+    base_link_strength: 0,
+  });
+  sim.graph.nodes = [
+    { id: 'pynode.py', label: 'pynode', meta: { path: 'pynode.py', fileType: 'md', tags: [] } },
+    ...darkEnergyNodes(sim.plugin.data.dark_energy),
+  ];
+  sim.view.refreshFromVault({ keepCamera: true });
+  const target = sim.view.nodeById.get('pynode.py');
+  Object.assign(target, { x: 0, y: 0, vx: 0, vy: 0 });
+  for (let i = 0; i < 400 && !sim.view.layoutPaused; i++) sim.view.stepSimulation();
+
+  assert(Number.isFinite(target.x) && Number.isFinite(target.y), 'trajectory stays finite');
+  assert(
+    target.x > 650,
+    `gravity strength=500 should pull matching node from (0,0) toward (800,0) against max center_strength=100, got x=${target.x.toFixed(1)}`
+  );
+});
+
+test('DarkEnergyModal opens Search options even on default tag: prefix and opens file-type values immediately', (t) => {
+  const { view, plugin } = setup(t);
+  plugin.groupSuggestionIndex = {
+    tags: new Set(['alpha']),
+    paths: new Set(),
+    files: new Set(),
+    extensions: new Set(['md', 'py']),
+    sections: new Set(),
+    properties: new Map(),
+  };
+  const modal = new DarkEnergyModal(view, center({ queries: [] }), () => {});
+  modal.contentEl = element();
+  modal.modalEl = element();
+  view.contentEl.win.setTimeout = (fn) => fn();
+  const menus = [];
+  view.showInputSuggestMenu = (_input, items, select, opts) => {
+    menus.push({ title: opts?.title || '', items });
+    if (menus.length === 1) select('file-type:', { kind: 'source' });
+  };
+  modal.onOpen();
+  const walk = (el) => [el, ...(el.children || []).flatMap(walk)];
+  const ruleInput = walk(modal.contentEl).find(
+    (el) => el.attributes?.['aria-label'] === 'Gravity node query'
+  );
+  ruleInput.focus = () => {};
+  // Default new rule starts with `tag:` and cursor at the end.
+  assert.equal(ruleInput.value, 'tag:');
+  ruleInput.selectionStart = 4;
+  ruleInput.selectionEnd = 4;
+  ruleInput.setSelectionRange = (start, end) => {
+    ruleInput.selectionStart = start;
+    ruleInput.selectionEnd = end;
+  };
+  ruleInput.events.click();
+  assert.equal(menus.length, 2);
+  assert.equal(menus[0].title, 'Search options');
+  assert(menus[0].items.some((item) => item.value === 'file-type:'));
+  assert.deepEqual(
+    menus[1].items.map((item) => item.value),
+    ['file-type:md', 'file-type:py']
+  );
+  assert.equal(ruleInput.value, 'file-type:');
 });

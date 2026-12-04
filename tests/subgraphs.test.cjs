@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { fixture, loadSource, deferred, notices } = require('./helpers/obsidian.cjs');
+const { fixture, loadSource, deferred, notices, element } = require('./helpers/obsidian.cjs');
 const {
   SUBGRAPH_PREFIX: P,
   LOCAL_COORDINATES,
@@ -131,7 +131,8 @@ test('legacy global coordinates migrate once into immediate-parent local coordin
     dark_energy: [gravity],
     subgraph_cameras: { [P + 'inner']: { x: 1100, y: 850, zoom: 1 } },
   });
-  assert.equal(data.subgraph_coordinates, LOCAL_COORDINATES);
+  assert.equal(data.version, '0.9.8');
+  assert(!('subgraph_coordinates' in data));
   assert.deepEqual(data.saved_positions[P + 'inner'], { x: 100, y: 50 });
   assert.deepEqual(data.saved_positions['a.md'], { x: 10, y: 30 });
   assert.equal(data.pins['a.md'].mode, 'grid');
@@ -534,6 +535,92 @@ test('stale creation modal cannot write to a replacement layout', (t) => {
     .events.click();
   assert.equal(f.plugin.data.subgraphs.length, 0);
   assert.match(notices.at(-1), /Layout changed/);
+});
+
+test('floating subgraph editor anchors beside clicked spot or node and commits on Enter or Save without premature collapse', (t) => {
+  const f = setup(t);
+  f.view.wrapEl = element();
+  f.view.viewWidth = 800;
+  f.view.viewHeight = 600;
+  f.view.camera = { x: 0, y: 0, zoom: 1 };
+  f.view.canvasEl = { getBoundingClientRect: () => ({ left: 0, top: 0 }) };
+  f.view.getNodeAtScreen = () => null;
+  let menu;
+  f.view.showMenuAtPointer = (next) => {
+    menu = next;
+  };
+  f.view.setNodeSelection(['a.md', 'b.md']);
+  f.view.onContextMenu({ preventDefault() {}, clientX: 460, clientY: 320 });
+  const combineItem = menu.items.find((item) => item.title === 'Combine into subgraph');
+  assert.ok(combineItem);
+
+  combineItem.callback();
+  assert.ok(f.view.floatingEditorEl, 'floating card mounts in wrapEl instead of a blocking modal');
+  assert.ok(f.view.wrapEl.children.includes(f.view.floatingEditorEl));
+  assert.equal(
+    f.plugin.data.subgraphs.length,
+    0,
+    'opening editor never prematurely collapses nodes'
+  );
+  assert.equal(f.view.floatingEditorEl.style.left, '492px');
+  assert.equal(f.view.floatingEditorEl.style.top, '290px');
+
+  let input = children(f.view.floatingEditorEl).find(
+    (el) => el.attributes?.['aria-label'] === 'Subgraph name'
+  );
+  assert.equal(input.focused, true);
+  assert.equal(input.value, 'Subgraph');
+
+  let prevented = false;
+  let stopped = false;
+  input.events.keydown({
+    key: 'Escape',
+    preventDefault() {
+      prevented = true;
+    },
+    stopPropagation() {
+      stopped = true;
+    },
+  });
+  assert.equal(prevented, true);
+  assert.equal(stopped, true);
+  assert.equal(f.view.floatingEditorEl, null);
+  assert.equal(f.plugin.data.subgraphs.length, 0);
+
+  combineItem.callback();
+  input = children(f.view.floatingEditorEl).find(
+    (el) => el.attributes?.['aria-label'] === 'Subgraph name'
+  );
+  input.value = 'Floating group';
+  f.view.setNodeSelection(['c.md']);
+  input.events.keydown({
+    key: 'Enter',
+    preventDefault() {},
+    stopPropagation() {},
+  });
+  assert.equal(f.view.floatingEditorEl, null);
+  assert.equal(f.plugin.data.subgraphs.length, 1);
+  assert.equal(f.plugin.data.subgraphs[0].name, 'Floating group');
+  assert.deepEqual(f.plugin.data.subgraphs[0].members, ['a.md', 'b.md']);
+
+  const container = f.view.nodeById.get(f.plugin.data.subgraphs[0].id);
+  container.x = -60;
+  container.y = -40;
+  const containerMenu = buildNodeContextMenu(f.view, container, 0, 0);
+  containerMenu.items.find((item) => item.title === 'Rename subgraph').callback();
+  assert.ok(f.view.floatingEditorEl);
+  const expectedClearance = Math.max(26, f.view.getNodeRadius(container) + 18);
+  assert.equal(f.view.floatingEditorEl.style.left, `${Math.round(340 + expectedClearance)}px`);
+  assert.equal(f.view.floatingEditorEl.style.top, '230px');
+  const renameInput = children(f.view.floatingEditorEl).find(
+    (el) => el.attributes?.['aria-label'] === 'Subgraph name'
+  );
+  renameInput.value = 'Renamed floating group';
+  children(f.view.floatingEditorEl)
+    .find((el) => el.text === 'Save')
+    .events.click();
+  assert.equal(f.view.floatingEditorEl, null);
+  assert.equal(f.plugin.data.subgraphs[0].name, 'Renamed floating group');
 });
 
 test('container context retains ordinary node actions and offers pane/rename/Ungroup, never expansion or membership UI', (t) => {

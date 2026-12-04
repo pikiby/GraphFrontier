@@ -174,28 +174,11 @@ function reconcileOrbitSpaces(data, removedId = null) {
   }
 }
 
-function normalizeSubgraphSpaces(data, previousFormat) {
+function normalizeSubgraphSpaces(data) {
   const parents = hierarchy(data.subgraphs);
   for (const gravity of data.dark_energy)
     if (parents.has(gravity.id) && !data.saved_positions[gravity.id])
       data.saved_positions[gravity.id] = { x: gravity.x, y: gravity.y };
-  if (previousFormat !== LOCAL_COORDINATES) {
-    // Legacy layouts stored every depth in global coordinates. Snapshot all origins
-    // before converting nested containers so the migration is order-independent.
-    const origins = new Map(
-      data.subgraphs.map((group) => [
-        group.id,
-        data.pins[group.id] || data.saved_positions[group.id] || { x: group.x, y: group.y },
-      ])
-    );
-    for (const group of data.subgraphs) {
-      const origin = origins.get(group.id);
-      translateMembers(data, group.members, -origin.x, -origin.y);
-    }
-    // Old scoped cameras were also global; they must be fitted in the new space.
-    data.subgraph_cameras = {};
-  }
-  data.subgraph_coordinates = LOCAL_COORDINATES;
   reconcileOrbitSpaces(data);
   return data;
 }

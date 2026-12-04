@@ -2,16 +2,23 @@ import { markerOrder } from './link-markers.js';
 import { BackupManager } from './backups.js';
 import { observeNodeLists } from './appearance-events.js';
 import { normalizeLayoutSleep } from './physics.js';
-import {
-  RENDER_MODEL,
-  prepareRenderModel,
-  normalizeLegacyRenderSettings,
-  applyEdgeDprMigration,
-} from './render-migration.js';
+import { migrateDataObject } from './migrations.js';
 import { Plugin, Notice, parseLinktext } from 'obsidian';
 import { normalizeDarkEnergy, darkEnergyNodes } from './dark-energy.js';
 import { normalizeSubgraphs, subgraphNodes, normalizeSubgraphSpaces } from './subgraphs.js';
 import { normalizeCustomLinks, addCustomLinks, removeCustomLinks } from './custom-links.js';
+import {
+  CODE_LINK_VERSION,
+  emptyCodeLinksState,
+  normalizeCodeLinksState,
+  readCachedFileStamp,
+  packParsedCodeFileEntry,
+  isManifestFilePath,
+  isCodeLinkCandidatePath,
+  isCodeLinkableExtension,
+  parseCodeFile,
+  resolveCodeEdges,
+} from './links/index.js';
 import { normalizeAnnotations } from './annotations.js';
 import {
   NODE_VISUAL_SETTINGS,
@@ -22,7 +29,7 @@ import {
 import { NodeListStore } from './node-lists.js';
 import { getGroupStyleMap } from './render.js';
 const EMPTY_NODE_LISTS = [];
-import { GraphFrontierApi } from './api.js';
+import { GraphFrontierApi, GraphApiError } from './api.js';
 import { McpController, GraphFrontierMcpSettingTab } from './mcp-settings.js';
 
 import {
@@ -30,11 +37,19 @@ import {
   LOCAL_GRAPHFRONTIER_VIEW_TYPE,
   NODE_MULTIPLIER_MIN,
   NODE_MULTIPLIER_MAX,
-  ZOOM_STEP_FACTOR,
+  ORBIT_DISTANCE_MIN,
+  ORBIT_DISTANCE_MAX,
+  DEFAULT_ORBIT_DISTANCE,
   DEFAULT_DATA,
   SETTINGS_TABS,
-  LEGACY_SETTINGS_TABS,
-  normalizeAttachmentExtensions,
+  OTHER_FILE_EXTENSION_KEY,
+  classifyFileExtension,
+  buildCopyName,
+  normalizeFileTypesRule,
+  normalizeSelfLinksRule,
+  normalizeLinkGroups,
+  isExtensionAllowedByRule,
+  canLinkExtensions,
   MIN_ZOOM,
   MAX_ZOOM,
   HOTKEY_COMMANDS,
@@ -214,6 +229,7 @@ function registerGraphFrontierRefreshEvents(plugin) {
   const scheduleRefreshForVaultEvent = (file) => {
     if (shouldIgnoreVaultEvent(file)) return;
     plugin.scheduleRefreshAllViews({ passive: true });
+    if (plugin.needsCodeLinkIndex?.()) plugin.scheduleCodeLinksSync();
   };
 
   plugin.registerEvent(plugin.app.vault.on('create', scheduleRefreshForVaultEvent));
@@ -333,6 +349,7 @@ export default class GraphFrontierPlugin extends Plugin {
     );
     const loadedData = await this.loadData();
     this.data = this.normalizeData(loadedData);
+    await this.migrateStoredFilesOnStartup(loadedData);
     await this.bootstrapActiveLayoutData();
     this.nodeListStore = new NodeListStore(
       this.app.vault.adapter,
@@ -372,7 +389,7 @@ export default class GraphFrontierPlugin extends Plugin {
           !leaf ||
           source === 'graphfrontier' ||
           source === 'sidebar-context-menu' ||
-          String(file?.extension || '').toLowerCase() !== 'md'
+          typeof file?.extension !== 'string'
         )
           return;
         menu.addItem((item) =>
@@ -412,6 +429,7 @@ export default class GraphFrontierPlugin extends Plugin {
     void this.mcp?.stop();
     if (this._persistTimer) window.clearTimeout(this._persistTimer);
     if (this._refreshTimer) window.clearTimeout(this._refreshTimer);
+    if (this._codeLinksTimer) window.clearTimeout(this._codeLinksTimer);
     this._pendingRefreshOptions = {};
   }
 
@@ -444,7 +462,11 @@ export default class GraphFrontierPlugin extends Plugin {
 
   // Persisted-data normalization: sanitize and repair loaded state before use.
   normalizeData(data) {
-    const safe = prepareRenderModel(data && typeof data === 'object' ? data : {});
+    const migrated = migrateDataObject(data, {
+      manifestVersion: this.manifest?.version,
+      devicePixelRatio: globalThis.window?.devicePixelRatio || 1,
+    });
+    const safe = migrated.data && typeof migrated.data === 'object' ? migrated.data : {};
     const activeLayoutName = this.normalizeLayoutFileName(safe.active_layout_name);
 
     const pins = safe.pins && typeof safe.pins === 'object' ? safe.pins : {};
@@ -483,6 +505,7 @@ export default class GraphFrontierPlugin extends Plugin {
     const viewState = safe.view_state && typeof safe.view_state === 'object' ? safe.view_state : {};
 
     const normalized = {
+      version: migrated.toVersion,
       active_layout_name: activeLayoutName,
       pins: {},
       orbit_pins: {},
@@ -500,6 +523,7 @@ export default class GraphFrontierPlugin extends Plugin {
       dark_energy: normalizeDarkEnergy(safe.dark_energy, (query) => this.parseGroupQuery(query)),
       subgraphs: normalizeSubgraphs(safe.subgraphs),
       custom_links: normalizeCustomLinks(safe.custom_links),
+      code_links: normalizeCodeLinksState(safe.code_links),
       annotations: normalizeAnnotations(safe.annotations),
       subgraph_cameras: {},
       subgraph_filters: {},
@@ -558,11 +582,15 @@ export default class GraphFrontierPlugin extends Plugin {
       if (!anchorId || anchorId === nodeId) continue;
       if (!Number.isFinite(radius) || radius <= 0) continue;
       if (!Number.isFinite(angle)) continue;
-      normalized.orbit_pins[nodeId] = {
+      const entry = {
         anchor_id: anchorId,
         radius,
         angle,
       };
+      if (orbitMeta.distance != null && Number.isFinite(Number(orbitMeta.distance))) {
+        entry.distance = this.clampOrbitDistance(orbitMeta.distance);
+      }
+      normalized.orbit_pins[nodeId] = entry;
       delete normalized.pins[nodeId];
     }
     for (const [nodeId, position] of Object.entries(savedPositions)) {
@@ -573,11 +601,13 @@ export default class GraphFrontierPlugin extends Plugin {
       normalized.saved_positions[nodeId] = { x, y };
     }
     normalized.saved_layout_settings = Object.assign({}, savedLayoutSettings);
-    // Drop obsolete attachment controls from both live and rollback settings, without migration.
+    // Drop obsolete controls from both live and rollback settings, without migration.
     for (const key of [
       'attachment_size_multiplier',
       'attachment_link_distance_multiplier',
       'attachments_on_orbits',
+      'orbit_distance',
+      'damping',
     ]) {
       delete normalized.settings[key];
       delete normalized.saved_layout_settings[key];
@@ -598,11 +628,15 @@ export default class GraphFrontierPlugin extends Plugin {
       if (!anchorId || anchorId === nodeId) continue;
       if (!Number.isFinite(radius) || radius <= 0) continue;
       if (!Number.isFinite(angle)) continue;
-      normalized.saved_layout_orbit_pins[nodeId] = {
+      const entry = {
         anchor_id: anchorId,
         radius,
         angle,
       };
+      if (orbitMeta.distance != null && Number.isFinite(Number(orbitMeta.distance))) {
+        entry.distance = this.clampOrbitDistance(orbitMeta.distance);
+      }
+      normalized.saved_layout_orbit_pins[nodeId] = entry;
       delete normalized.saved_layout_pins[nodeId];
     }
 
@@ -661,19 +695,23 @@ export default class GraphFrontierPlugin extends Plugin {
       200,
       DEFAULT_DATA.settings.repel_strength
     );
-    if (normalized.saved_layout_settings.repel_strength !== undefined) {
-      normalized.saved_layout_settings.repel_strength = this.clampNumber(
-        normalized.saved_layout_settings.repel_strength,
-        3,
-        200,
-        DEFAULT_DATA.settings.repel_strength
-      );
-    }
     normalized.settings.repel_radius = this.clampNumber(
       normalized.settings.repel_radius,
       20,
       1000,
       DEFAULT_DATA.settings.repel_radius
+    );
+    normalized.settings.orphan_push = this.clampNumber(
+      normalized.settings.orphan_push,
+      0,
+      20,
+      DEFAULT_DATA.settings.orphan_push
+    );
+    normalized.settings.orphan_pushback = this.clampNumber(
+      normalized.settings.orphan_pushback,
+      0,
+      1,
+      DEFAULT_DATA.settings.orphan_pushback
     );
     // Backward compatibility: old center strength (e.g. 0.0001 -> new scale 10).
     if (Number(normalized.settings.center_strength) < 1) {
@@ -684,12 +722,6 @@ export default class GraphFrontierPlugin extends Plugin {
       1,
       100,
       DEFAULT_DATA.settings.center_strength
-    );
-    normalized.settings.damping = this.clampNumber(
-      normalized.settings.damping,
-      0.01,
-      0.9,
-      DEFAULT_DATA.settings.damping
     );
     normalized.settings.node_size_scale = this.clampNumber(
       normalized.settings.node_size_scale,
@@ -703,12 +735,31 @@ export default class GraphFrontierPlugin extends Plugin {
       2,
       DEFAULT_DATA.settings.node_border_width
     );
-    if (normalized.saved_layout_settings.node_border_width !== undefined) {
-      normalized.saved_layout_settings.node_border_width = this.clampNumber(
-        normalized.saved_layout_settings.node_border_width,
-        0,
-        2,
-        DEFAULT_DATA.settings.node_border_width
+    for (const [key, min, max] of [
+      ['base_link_strength', 1, 100],
+      ['link_distance', 1, 50],
+      ['repel_strength', 3, 200],
+      ['repel_radius', 20, 1000],
+      ['orphan_push', 0, 20],
+      ['orphan_pushback', 0, 1],
+      ['center_strength', 1, 100],
+      ['physics_steps_per_frame', 1, 5],
+      ['node_size_scale', 0.1, 2],
+      ['node_border_width', 0, 2],
+      ['edge_width_scale', 0.1, 5],
+    ]) {
+      if (normalized.saved_layout_settings[key] !== undefined) {
+        normalized.saved_layout_settings[key] = this.clampNumber(
+          normalized.saved_layout_settings[key],
+          min,
+          max,
+          DEFAULT_DATA.settings[key]
+        );
+      }
+    }
+    if (normalized.saved_layout_settings.grid_step !== undefined) {
+      normalized.saved_layout_settings.grid_step = this.clampGridStep(
+        normalized.saved_layout_settings.grid_step
       );
     }
     if (!/^#[0-9a-f]{6}$/i.test(normalized.settings.node_color))
@@ -735,8 +786,6 @@ export default class GraphFrontierPlugin extends Plugin {
       settings.strong_pull_multiplier = this.clampStrongPullMultiplier(
         settings.strong_pull_multiplier
       );
-      if (!/^#[0-9a-f]{6}$/i.test(settings.attachment_node_color))
-        settings.attachment_node_color = null;
       settings.edge_color = /^#[0-9a-f]{6}$/i.test(settings.edge_color)
         ? settings.edge_color.toLowerCase()
         : null;
@@ -765,17 +814,9 @@ export default class GraphFrontierPlugin extends Plugin {
       1,
       DEFAULT_DATA.settings.edge_opacity
     );
-    // Removed settings: painted edges share the edge width; Sharpness was withdrawn.
-    for (const settings of [normalized.settings, normalized.saved_layout_settings]) {
-      delete settings.painted_edge_width;
-      delete settings.render_resolution_scale;
-    }
-    if (normalized.settings.label_zoom_steps == null && settings.label_min_zoom != null) {
-      const legacySlider = this.clampNumber(settings.label_min_zoom, 0.01, 1, 0.35);
-      const legacyThreshold = this.clampNumber(1.01 - legacySlider, MIN_ZOOM, MAX_ZOOM, 1);
-      const legacySteps =
-        Math.round(Math.log(MAX_ZOOM / legacyThreshold) / Math.log(ZOOM_STEP_FACTOR)) + 1;
-      normalized.settings.label_zoom_steps = legacySteps;
+    for (const s of [normalized.settings, normalized.saved_layout_settings]) {
+      delete s.painted_edge_width;
+      delete s.render_resolution_scale;
     }
     normalized.settings.label_zoom_steps = this.clampNumber(
       normalized.settings.label_zoom_steps,
@@ -801,34 +842,34 @@ export default class GraphFrontierPlugin extends Plugin {
       NODE_MULTIPLIER_MAX,
       DEFAULT_DATA.settings.strong_pull_multiplier
     );
-    const hasOrbitDistanceSetting = settings.orbit_distance != null;
-    let orbitDistanceSetting = Number(normalized.settings.orbit_distance);
-    if (!hasOrbitDistanceSetting && settings.orbit_distance_multiplier != null) {
-      const legacyOrbitDistanceMultiplier = this.clampNumber(
-        settings.orbit_distance_multiplier,
-        0.1,
-        2,
-        0.2
-      );
-      orbitDistanceSetting = normalized.settings.link_distance * legacyOrbitDistanceMultiplier;
-    }
-    normalized.settings.orbit_distance = this.clampNumber(
-      orbitDistanceSetting,
-      1,
-      100,
-      DEFAULT_DATA.settings.orbit_distance
-    );
     normalized.settings.show_grid = !!normalized.settings.show_grid;
     normalized.settings.hide_orphans = !!normalized.settings.hide_orphans;
-    normalized.settings.hide_attachments = !!normalized.settings.hide_attachments;
-    normalized.settings.excluded_attachment_extensions = normalizeAttachmentExtensions(
-      normalized.settings.excluded_attachment_extensions
-    );
-    normalized.saved_layout_settings.excluded_attachment_extensions = normalizeAttachmentExtensions(
-      normalized.saved_layout_settings.excluded_attachment_extensions
-    );
-    normalized.settings.include_unlinked_attachments =
-      !!normalized.settings.include_unlinked_attachments;
+    normalized.settings.orphan_contour = !!normalized.settings.orphan_contour;
+    if (normalized.saved_layout_settings.orphan_contour !== undefined) {
+      normalized.saved_layout_settings.orphan_contour =
+        !!normalized.saved_layout_settings.orphan_contour;
+    }
+    normalized.settings.file_types = normalizeFileTypesRule(normalized.settings.file_types, ['md']);
+    normalized.settings.self_links = normalizeSelfLinksRule(normalized.settings.self_links, ['md']);
+    normalized.settings.link_groups = normalizeLinkGroups(normalized.settings.link_groups, []);
+    if (normalized.saved_layout_settings.file_types !== undefined) {
+      normalized.saved_layout_settings.file_types = normalizeFileTypesRule(
+        normalized.saved_layout_settings.file_types,
+        ['md']
+      );
+    }
+    if (normalized.saved_layout_settings.self_links !== undefined) {
+      normalized.saved_layout_settings.self_links = normalizeSelfLinksRule(
+        normalized.saved_layout_settings.self_links,
+        ['md']
+      );
+    }
+    if (normalized.saved_layout_settings.link_groups !== undefined) {
+      normalized.saved_layout_settings.link_groups = normalizeLinkGroups(
+        normalized.saved_layout_settings.link_groups,
+        []
+      );
+    }
     normalized.settings.existing_files_only = !!normalized.settings.existing_files_only;
     normalized.settings.show_only_groups = normalized.settings.show_only_groups === true;
     normalized.settings.show_search_connections =
@@ -865,23 +906,6 @@ export default class GraphFrontierPlugin extends Plugin {
       typeof normalized.settings.export_static_html_mobile_path === 'string'
         ? normalized.settings.export_static_html_mobile_path.trim()
         : '';
-    delete normalized.settings.max_multiplier;
-    delete normalized.settings.label_min_zoom;
-    delete normalized.settings.orbit_distance_multiplier;
-
-    if (
-      Number(settings.base_link_strength) === 0.08 &&
-      Number(settings.link_distance) === 220 &&
-      Number(settings.repel_strength) === 2800 &&
-      Number(settings.center_strength) === 0.015 &&
-      Number(settings.damping) === 0.86
-    ) {
-      normalized.settings.base_link_strength = DEFAULT_DATA.settings.base_link_strength;
-      normalized.settings.link_distance = DEFAULT_DATA.settings.link_distance;
-      normalized.settings.repel_strength = DEFAULT_DATA.settings.repel_strength;
-      normalized.settings.center_strength = DEFAULT_DATA.settings.center_strength;
-      normalized.settings.damping = DEFAULT_DATA.settings.damping;
-    }
 
     for (const [nodeId, rawValue] of Object.entries(multipliers)) {
       const multiplier = this.clampMultiplier(rawValue);
@@ -965,7 +989,7 @@ export default class GraphFrontierPlugin extends Plugin {
       nextSidePanelSections[sectionId] = !!rawState;
     }
     normalized.view_state.side_panel_sections = nextSidePanelSections;
-    const settingsTab = LEGACY_SETTINGS_TABS[viewState.settings_tab] || viewState.settings_tab;
+    const settingsTab = viewState.settings_tab;
     normalized.view_state.settings_tab = SETTINGS_TABS.includes(settingsTab)
       ? settingsTab
       : DEFAULT_DATA.view_state.settings_tab;
@@ -982,6 +1006,7 @@ export default class GraphFrontierPlugin extends Plugin {
           ),
         ]
       : [];
+    normalized.view_state.layout_order = this.normalizeLayoutOrder(viewState.layout_order);
     normalized.view_state.node_filter = Array.isArray(viewState.node_filter)
       ? [
           ...new Set(
@@ -990,21 +1015,7 @@ export default class GraphFrontierPlugin extends Plugin {
         ]
       : null;
 
-    const legacyRender = normalizeLegacyRenderSettings(safe.legacy_render_settings);
-    if (legacyRender) normalized.legacy_render_settings = legacyRender;
-    if (safe.render_model === RENDER_MODEL && !legacyRender?.pending_edge_dpr)
-      normalized.render_model = RENDER_MODEL;
-
-    return normalizeSubgraphSpaces(normalized, safe.subgraph_coordinates);
-  }
-
-  // Finishes the render model 2 migration once the device pixel ratio is known.
-  applyPendingRenderMigration(devicePixelRatio) {
-    if (!applyEdgeDprMigration(this.data, devicePixelRatio)) return false;
-    for (const view of this.getGraphViews()) if (view) view.layoutAutosaveDirty = true;
-    this.schedulePersist();
-    this.renderAllViews?.();
-    return true;
+    return normalizeSubgraphSpaces(normalized);
   }
 
   // Utility helpers: clamp functions, id generation, and color normalization.
@@ -1040,6 +1051,10 @@ export default class GraphFrontierPlugin extends Plugin {
     );
   }
 
+  clampOrbitDistance(value) {
+    return this.clampNumber(value, ORBIT_DISTANCE_MIN, ORBIT_DISTANCE_MAX, DEFAULT_ORBIT_DISTANCE);
+  }
+
   clampNumber(value, min, max, fallback) {
     const num = Number(value);
     if (!Number.isFinite(num)) return fallback;
@@ -1065,8 +1080,39 @@ export default class GraphFrontierPlugin extends Plugin {
 
   getSettingsTab() {
     const stored = this.data?.view_state?.settings_tab;
-    const tab = LEGACY_SETTINGS_TABS[stored] || stored;
-    return SETTINGS_TABS.includes(tab) ? tab : DEFAULT_DATA.view_state.settings_tab;
+    return SETTINGS_TABS.includes(stored) ? stored : DEFAULT_DATA.view_state.settings_tab;
+  }
+
+  normalizeLayoutOrder(rawOrder) {
+    if (!Array.isArray(rawOrder)) return [];
+    return [
+      ...new Set(
+        rawOrder
+          .filter((name) => typeof name === 'string' && name.trim() && name.length <= 256)
+          .map((name) => this.normalizeLayoutFileName(name))
+      ),
+    ];
+  }
+
+  getLayoutOrder() {
+    return this.normalizeLayoutOrder(this.data?.view_state?.layout_order);
+  }
+
+  setLayoutOrder(rawOrder, options = {}) {
+    const nextOrder = this.normalizeLayoutOrder(rawOrder);
+    const currentOrder = this.getLayoutOrder();
+    if (nextOrder.join('\n') === currentOrder.join('\n')) return false;
+    if (!this.data.view_state || typeof this.data.view_state !== 'object') {
+      this.data.view_state = Object.assign({}, DEFAULT_DATA.view_state);
+    }
+    this.data.view_state.layout_order = nextOrder;
+    this.schedulePersist(250, { layout: false });
+    for (const view of this.getGraphViews()) {
+      if (!view?.isOpen || view.subgraphScope || view === options.sourceView) continue;
+      view.layoutNamesCache = null;
+      void view.layoutList?.render();
+    }
+    return true;
   }
 
   applySidePanelSectionsState(targetData, sidePanelSectionsState = null) {
@@ -1080,6 +1126,8 @@ export default class GraphFrontierPlugin extends Plugin {
         : this.getSidePanelSectionsState();
     targetData.view_state.side_panel_sections = Object.assign({}, normalizedSections);
     targetData.view_state.settings_tab = this.getSettingsTab();
+    targetData.view_state.layout_order = this.getLayoutOrder();
+    targetData.code_links = this.getCodeLinksState();
     return targetData;
   }
 
@@ -1240,7 +1288,7 @@ export default class GraphFrontierPlugin extends Plugin {
     } catch {
       return [];
     }
-    return files
+    const names = files
       .map((filePath) =>
         String(filePath || '')
           .split(/[\\/]/u)
@@ -1248,6 +1296,15 @@ export default class GraphFrontierPlugin extends Plugin {
       )
       .filter((fileName) => !!fileName && /\.json$/iu.test(fileName))
       .sort((leftName, rightName) => leftName.localeCompare(rightName));
+    const order = this.getLayoutOrder();
+    if (!order.length) return names;
+    const rank = new Map(order.map((name, index) => [name, index]));
+    return names.sort(
+      (leftName, rightName) =>
+        (rank.has(leftName) ? rank.get(leftName) : order.length) -
+          (rank.has(rightName) ? rank.get(rightName) : order.length) ||
+        leftName.localeCompare(rightName)
+    );
   }
 
   getLayoutFileRelativePath(layoutFileName) {
@@ -1288,6 +1345,8 @@ export default class GraphFrontierPlugin extends Plugin {
     }
     normalizedData.view_state.side_panel_sections = {};
     delete normalizedData.view_state.settings_tab;
+    delete normalizedData.view_state.layout_order;
+    delete normalizedData.code_links;
     try {
       const contents = `${JSON.stringify(normalizedData, null, 2)}\n`;
       await this.ensureLayoutsFolder();
@@ -1354,7 +1413,14 @@ export default class GraphFrontierPlugin extends Plugin {
       return { ok: false, reason: 'delete-failed' };
     }
 
+    const order = this.getLayoutOrder();
+    const orderChanged = order.includes(fileName);
+    if (orderChanged) {
+      this.data.view_state.layout_order = order.filter((name) => name !== fileName);
+    }
+
     if (!wasActiveLayout) {
+      if (orderChanged) await this.persistPluginDataOnly();
       return {
         ok: true,
         deletedLayoutName: fileName,
@@ -1399,11 +1465,60 @@ export default class GraphFrontierPlugin extends Plugin {
       } catch {
         return { ok: false, reason: 'rename-failed' };
       }
-      if (this.getActiveLayoutFileName() === from) {
+      const activeChanged = this.getActiveLayoutFileName() === from;
+      if (activeChanged) {
         this.data.active_layout_name = to;
+      }
+      const order = this.getLayoutOrder();
+      const orderIndex = order.indexOf(from);
+      if (orderIndex >= 0) {
+        order[orderIndex] = to;
+        this.data.view_state.layout_order = order;
+      }
+      if (activeChanged || orderIndex >= 0) {
         await this.persistPluginDataOnly();
       }
       this.backups?.schedule();
+      return { ok: true, layoutName: to };
+    });
+  }
+
+  // Duplicates a layout file directly after the source without switching active layout.
+  async duplicateLayoutFile(layoutFileName) {
+    return this.runLayoutFileOperation(async () => {
+      const from = this.normalizeLayoutFileName(layoutFileName);
+      const names = await this.listLayoutFileNames();
+      const fromIndex = names.indexOf(from);
+      if (fromIndex < 0) return { ok: false, reason: 'not-found' };
+      const sourceRead = await this.readLayoutFileData(from);
+      if (sourceRead.status !== 'ok') return { ok: false, reason: 'read-failed' };
+      const to = buildCopyName(from, names, {
+        maxLength: 180,
+        fallback: 'layout',
+        extensionSuffix: '.json',
+        formatCandidate: (candidate) => this.normalizeLayoutFileName(candidate),
+      });
+      if (!(await this.writeLayoutFileData(to, sourceRead.data))) {
+        return { ok: false, reason: 'write-failed' };
+      }
+      if (
+        this.exportLayoutGraphs &&
+        Object.prototype.hasOwnProperty.call(this.exportLayoutGraphs, from)
+      ) {
+        this.exportLayoutGraphs[to] = JSON.parse(JSON.stringify(this.exportLayoutGraphs[from]));
+      }
+      const nextOrder = [...names];
+      nextOrder.splice(fromIndex + 1, 0, to);
+      if (!this.data.view_state || typeof this.data.view_state !== 'object') {
+        this.data.view_state = Object.assign({}, DEFAULT_DATA.view_state);
+      }
+      this.data.view_state.layout_order = this.normalizeLayoutOrder(nextOrder);
+      await this.persistPluginDataOnly();
+      for (const view of this.getGraphViews()) {
+        if (!view?.isOpen || view.subgraphScope) continue;
+        view.layoutNamesCache = null;
+        void view.layoutList?.render();
+      }
       return { ok: true, layoutName: to };
     });
   }
@@ -1429,12 +1544,79 @@ export default class GraphFrontierPlugin extends Plugin {
     return pending;
   }
 
+  async migrateStoredFilesOnStartup(rawLoadedData = null) {
+    const ctx = {
+      manifestVersion: this.manifest?.version,
+      devicePixelRatio: globalThis.window?.devicePixelRatio || 1,
+    };
+    const migratedFiles = [];
+    const skippedErrors = [];
+    let checkedFiles = 0;
+    let unchangedFiles = 0;
+    let targetVersion = DEFAULT_DATA.version;
+
+    if (rawLoadedData && typeof rawLoadedData === 'object' && !Array.isArray(rawLoadedData)) {
+      checkedFiles += 1;
+      const mig = migrateDataObject(rawLoadedData, ctx);
+      targetVersion = mig.toVersion;
+      if (mig.migrated) {
+        migratedFiles.push({
+          file: 'data.json',
+          fromVersion: mig.fromVersion,
+          toVersion: mig.toVersion,
+          steps: mig.appliedSteps,
+        });
+      } else {
+        unchangedFiles += 1;
+      }
+    }
+
+    const layoutNames = await this.listLayoutFileNames();
+    for (const name of layoutNames) {
+      checkedFiles += 1;
+      const res = await this.readLayoutFileData(name);
+      if (res.status !== 'ok') {
+        if (res.status === 'error') skippedErrors.push(name);
+        continue;
+      }
+      const mig = migrateDataObject(res.data, ctx);
+      targetVersion = mig.toVersion;
+      if (mig.migrated) {
+        await this.writeLayoutFileData(name, mig.data);
+        migratedFiles.push({
+          file: `layouts/${name}`,
+          fromVersion: mig.fromVersion,
+          toVersion: mig.toVersion,
+          steps: mig.appliedSteps,
+        });
+      } else {
+        unchangedFiles += 1;
+      }
+    }
+
+    if (migratedFiles.some((f) => f.file === 'data.json')) {
+      await this.persistPluginDataOnly();
+    }
+
+    this.lastMigrationReport = {
+      ranAt: new Date().toISOString(),
+      targetVersion,
+      checkedFiles,
+      migratedFiles,
+      unchangedFiles,
+      skippedErrors,
+    };
+    return this.lastMigrationReport;
+  }
+
   async bootstrapActiveLayoutData() {
+    const existingCodeLinks = this.getCodeLinksState();
     const activeLayoutName = this.getActiveLayoutFileName();
     const result = await this.readLayoutFileData(activeLayoutName);
     if (result.status === 'ok') {
       const normalizedLayoutData = this.normalizeData(result.data);
       normalizedLayoutData.active_layout_name = activeLayoutName;
+      normalizedLayoutData.code_links = existingCodeLinks;
       this.applySidePanelSectionsState(normalizedLayoutData);
       this.data = normalizedLayoutData;
       this._layoutReadFailedName = null;
@@ -1462,6 +1644,7 @@ export default class GraphFrontierPlugin extends Plugin {
 
   async setActiveLayoutFileNow(layoutFileName, options = {}) {
     options.assertCurrent?.();
+    const existingCodeLinks = this.getCodeLinksState();
     const nextLayoutName = this.normalizeLayoutFileName(layoutFileName);
     const shouldLoadFromFile = options.loadFromFile !== false;
     let nextData = this.normalizeData(this.data);
@@ -1476,6 +1659,7 @@ export default class GraphFrontierPlugin extends Plugin {
       this._persistTimer = null;
     }
     nextData.active_layout_name = nextLayoutName;
+    nextData.code_links = existingCodeLinks;
     this.applySidePanelSectionsState(nextData);
     try {
       await this.saveData(
@@ -1545,11 +1729,15 @@ export default class GraphFrontierPlugin extends Plugin {
     if (!anchorId || anchorId === nodeId) return null;
     if (!Number.isFinite(radius) || radius <= 0) return null;
     if (!Number.isFinite(angle)) return null;
-    return {
+    const result = {
       anchor_id: anchorId,
       radius,
       angle,
     };
+    if (orbitPin.distance != null && Number.isFinite(Number(orbitPin.distance))) {
+      result.distance = this.clampOrbitDistance(orbitPin.distance);
+    }
+    return result;
   }
 
   isOrbitPinned(nodeId) {
@@ -1564,11 +1752,15 @@ export default class GraphFrontierPlugin extends Plugin {
     if (!Number.isFinite(radius) || radius <= 0) return;
     if (!Number.isFinite(angle)) return;
     delete this.data.pins[nodeId];
-    this.data.orbit_pins[nodeId] = {
+    const nextPin = {
       anchor_id: anchorId,
       radius,
       angle,
     };
+    if (orbitMeta?.distance != null && Number.isFinite(Number(orbitMeta.distance))) {
+      nextPin.distance = this.clampOrbitDistance(orbitMeta.distance);
+    }
+    this.data.orbit_pins[nodeId] = nextPin;
     this.schedulePersist();
   }
 
@@ -1943,10 +2135,12 @@ export default class GraphFrontierPlugin extends Plugin {
 
   parseGroupQuery(query) {
     const text = String(query || '').trim();
-    const plainMatch = /^(name|tag|path|file|line|section|list)\s*:\s*(.*)$/i.exec(text);
+    const plainMatch =
+      /^(name|tag|path|file|file-type|ext|type|line|section|list)\s*:\s*(.*)$/i.exec(text);
     if (plainMatch) {
+      const rawType = plainMatch[1].toLowerCase();
       return {
-        type: plainMatch[1].toLowerCase(),
+        type: rawType === 'type' || rawType === 'file-type' ? 'ext' : rawType,
         value: String(plainMatch[2] || '').trim(),
       };
     }
@@ -1976,16 +2170,36 @@ export default class GraphFrontierPlugin extends Plugin {
       if (!cleanPropertyKey) return '';
       return `[${cleanPropertyKey}]:${cleanValue}`;
     }
-    if (!['name', 'tag', 'path', 'file', 'line', 'section', 'list'].includes(cleanType)) return '';
+    if (
+      !['name', 'tag', 'path', 'file', 'file-type', 'ext', 'line', 'section', 'list'].includes(
+        cleanType
+      )
+    )
+      return '';
     return `${cleanType}:${cleanValue}`;
+  }
+
+  getAllVaultFiles() {
+    if (typeof this.app.vault?.getFiles === 'function') {
+      const all = this.app.vault.getFiles();
+      if (Array.isArray(all) && all.length > 0) return all;
+      if (typeof this.app.vault?.getMarkdownFiles === 'function') {
+        const md = this.app.vault.getMarkdownFiles();
+        if (Array.isArray(md) && md.length > 0) return md;
+      }
+      return Array.isArray(all) ? all : [];
+    }
+    if (typeof this.app.vault?.getMarkdownFiles === 'function') {
+      return this.app.vault.getMarkdownFiles() || [];
+    }
+    return [];
   }
 
   getGroupSuggestions(query, limit = 30) {
     const suggestions = [];
     const text = String(query || '').trim();
     const index =
-      this.groupSuggestionIndex ||
-      this.buildGroupSuggestionIndex(this.app.vault.getMarkdownFiles());
+      this.groupSuggestionIndex || this.buildGroupSuggestionIndex(this.getAllVaultFiles());
 
     const addSuggestions = (items, prefix) => {
       const sorted = Array.from(items).sort((a, b) => a.localeCompare(b));
@@ -2001,6 +2215,7 @@ export default class GraphFrontierPlugin extends Plugin {
       addSuggestions(index.tags, 'tag:');
       addSuggestions(index.paths, 'path:');
       addSuggestions(index.files, 'file:');
+      addSuggestions(index.extensions, 'file-type:');
       addSuggestions(index.sections, 'section:');
       for (const key of Array.from(index.properties.keys()).sort((a, b) => a.localeCompare(b))) {
         addSuggestions(index.properties.get(key) || new Set(), `[${key}]:`);
@@ -2011,6 +2226,7 @@ export default class GraphFrontierPlugin extends Plugin {
     if (parsed.type === 'tag') addSuggestions(index.tags, 'tag:');
     if (parsed.type === 'path') addSuggestions(index.paths, 'path:');
     if (parsed.type === 'file') addSuggestions(index.files, 'file:');
+    if (parsed.type === 'ext') addSuggestions(index.extensions, 'file-type:');
     if (parsed.type === 'section') addSuggestions(index.sections, 'section:');
     if (parsed.type === 'property') {
       const key = parsed.propertyKey || '';
@@ -2026,8 +2242,7 @@ export default class GraphFrontierPlugin extends Plugin {
       .trim()
       .toLowerCase();
     const index =
-      this.groupSuggestionIndex ||
-      this.buildGroupSuggestionIndex(this.app.vault.getMarkdownFiles());
+      this.groupSuggestionIndex || this.buildGroupSuggestionIndex(this.getAllVaultFiles());
     const keys = Array.from(index.properties.keys()).sort((a, b) => a.localeCompare(b));
     const filtered = [];
     for (const key of keys) {
@@ -2048,17 +2263,18 @@ export default class GraphFrontierPlugin extends Plugin {
     const cleanType = String(type || '')
       .trim()
       .toLowerCase();
-    const text = String(query || '')
+    const rawText = String(query || '')
       .trim()
       .toLowerCase();
+    const text = cleanType === 'ext' ? rawText.replace(/^\.+/u, '') : rawText;
     const index =
-      this.groupSuggestionIndex ||
-      this.buildGroupSuggestionIndex(this.app.vault.getMarkdownFiles());
+      this.groupSuggestionIndex || this.buildGroupSuggestionIndex(this.getAllVaultFiles());
 
     let items;
     if (cleanType === 'tag') items = Array.from(index.tags);
     else if (cleanType === 'path') items = Array.from(index.paths);
     else if (cleanType === 'file') items = Array.from(index.files);
+    else if (cleanType === 'ext') items = Array.from(index.extensions);
     else if (cleanType === 'section') items = Array.from(index.sections);
     else if (cleanType === 'property') {
       const cleanKey = String(propertyKey || '')
@@ -2080,19 +2296,23 @@ export default class GraphFrontierPlugin extends Plugin {
     return filtered;
   }
 
-  buildGroupSuggestionIndex(markdownFiles) {
+  buildGroupSuggestionIndex(filesList) {
     const index = {
       tags: new Set(),
       paths: new Set(),
       files: new Set(),
+      extensions: new Set(),
       sections: new Set(),
       properties: new Map(),
     };
 
-    for (const file of markdownFiles) {
+    for (const file of filesList || []) {
       const meta = this.buildNodeMetaByPath(file.path, file);
       index.paths.add(file.path);
-      index.files.add(file.basename);
+      if (file.basename) index.files.add(file.basename);
+      if (meta.fileType) {
+        index.extensions.add(meta.fileType === OTHER_FILE_EXTENSION_KEY ? 'other' : meta.fileType);
+      }
       for (const tag of meta.tags) index.tags.add(tag);
       for (const section of meta.sections) index.sections.add(section);
       for (const [key, values] of meta.properties.entries()) {
@@ -2107,35 +2327,37 @@ export default class GraphFrontierPlugin extends Plugin {
 
   buildNodeMetaByPath(path, abstractFile = null, options = {}) {
     const file = abstractFile || this.app.vault.getAbstractFileByPath(path);
-    const forcedAttachment = options && options.isAttachment === true;
     const pathText = String(path || '');
-    const fallbackExtMatch = /\.([^./]+)$/u.exec(pathText);
-    const fallbackExt = fallbackExtMatch ? String(fallbackExtMatch[1] || '').toLowerCase() : '';
-    const fileExt = typeof file?.extension === 'string' ? file.extension.toLowerCase() : '';
+    const basePart = pathText.split('/').pop() || pathText;
+    const dotIdx = basePart.lastIndexOf('.');
+    const fallbackExt = dotIdx > 0 ? classifyFileExtension(basePart.slice(dotIdx + 1)) : '';
+    const hasFileExt = file && typeof file.extension === 'string';
+    const fileExt = hasFileExt ? classifyFileExtension(file.extension) : null;
+    const resolvedFileType =
+      typeof options?.fileType === 'string'
+        ? classifyFileExtension(options.fileType)
+        : fileExt !== null
+          ? fileExt
+          : fallbackExt || 'md';
+
     const meta = {
       path,
       fileName:
         typeof file?.basename === 'string'
           ? file.basename
-          : String(path).split('/').pop() || String(path),
+          : dotIdx > 0
+            ? basePart.slice(0, dotIdx)
+            : basePart,
       tags: [],
       sections: [],
-      lines: [],
+      lines: this.noteLines?.get(path)?.lines || [],
       properties: new Map(),
-      isAttachment: forcedAttachment,
-      fileType: fileExt || fallbackExt || (forcedAttachment ? 'attachment' : 'md'),
+      fileType: resolvedFileType,
     };
 
     if (!file || typeof file.extension !== 'string' || file.extension.toLowerCase() !== 'md') {
-      if (file && typeof file.extension === 'string' && file.extension.toLowerCase() !== 'md') {
-        meta.isAttachment = true;
-      }
-      if (!meta.fileType) meta.fileType = meta.isAttachment ? 'attachment' : 'file';
       return meta;
     }
-    meta.isAttachment = false;
-    meta.fileType = 'md';
-    meta.lines = this.noteLines?.get(path)?.lines || [];
 
     const cache = this.app.metadataCache.getFileCache(file) || {};
     const tags = new Set();
@@ -2192,15 +2414,22 @@ export default class GraphFrontierPlugin extends Plugin {
     return meta;
   }
 
-  getAttachmentExtensionInventory() {
+  getFileExtensionInventory() {
     const counts = new Map();
-    for (const file of this.app.vault.getFiles()) {
+    for (const file of this.getAllVaultFiles()) {
       if (typeof file.extension !== 'string') continue;
-      const extension = file.extension.toLowerCase();
-      if (extension === 'md') continue;
+      const extension = classifyFileExtension(file.extension);
       counts.set(extension, (counts.get(extension) || 0) + 1);
     }
-    return [...counts].sort(([a], [b]) => a.localeCompare(b));
+    const rank = (ext) => (ext === '' ? 0 : ext === OTHER_FILE_EXTENSION_KEY ? 1 : 2);
+    return [...counts].sort(([a], [b]) => rank(a) - rank(b) || a.localeCompare(b));
+  }
+
+  getLinkableExtensionInventory() {
+    const fileRule = this.getSettings().file_types;
+    return this.getFileExtensionInventory().filter(([ext]) =>
+      isExtensionAllowedByRule(fileRule, ext)
+    );
   }
 
   // Note text for `line:` queries is read only after one is first used; a note is read again
@@ -2221,7 +2450,7 @@ export default class GraphFrontierPlugin extends Plugin {
         try {
           text = await this.app.vault.cachedRead(file);
         } catch {
-          // An unreadable note simply has no lines to match.
+          // An unreadable file simply has no lines to match.
         }
         this.noteLines.set(file.path, {
           mtime: file.stat?.mtime,
@@ -2233,8 +2462,260 @@ export default class GraphFrontierPlugin extends Plugin {
     } finally {
       this.noteLinesReading = false;
     }
-    // The refresh also picks up notes that changed while these were read.
+    // The refresh also picks up files that changed while these were read.
     this.scheduleRefreshAllViews({ passive: true });
+  }
+
+  getCodeLinksState() {
+    const raw = this.data?.code_links;
+    if (
+      raw &&
+      typeof raw === 'object' &&
+      !Array.isArray(raw) &&
+      raw.version === CODE_LINK_VERSION &&
+      raw.files &&
+      typeof raw.files === 'object' &&
+      Array.isArray(raw.edges)
+    ) {
+      return { version: CODE_LINK_VERSION, files: { ...raw.files }, edges: [...raw.edges] };
+    }
+    return emptyCodeLinksState();
+  }
+
+  isActiveCodeLinkExtension(settings = this.getSettings(), ext = '') {
+    const cleanExt = classifyFileExtension(ext);
+    if (cleanExt === 'md' || !isCodeLinkableExtension(cleanExt)) return false;
+    if (!isExtensionAllowedByRule(settings?.file_types, cleanExt)) return false;
+    const selfLinks = settings?.self_links;
+    if (selfLinks && !selfLinks.hidden && isExtensionAllowedByRule(selfLinks, cleanExt)) {
+      return true;
+    }
+    const linkGroups = Array.isArray(settings?.link_groups) ? settings.link_groups : [];
+    return linkGroups.some(
+      (group) =>
+        !group?.hidden &&
+        Array.isArray(group.extensions) &&
+        group.extensions.includes(cleanExt) &&
+        group.extensions.some(
+          (other) => other !== cleanExt && isExtensionAllowedByRule(settings?.file_types, other)
+        )
+    );
+  }
+
+  needsCodeLinkIndex(settings = this.getSettings()) {
+    for (const file of this.getAllVaultFiles()) {
+      if (this.isActiveCodeLinkExtension(settings, file.extension)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  setCodeLinksProgress(patch) {
+    this.codeLinksProgress = {
+      active: false,
+      done: 0,
+      total: 0,
+      phase: 'idle',
+      ...(this.codeLinksProgress || {}),
+      ...patch,
+    };
+    for (const view of this.getGraphViews()) view?.syncCodeLinkStatus?.();
+  }
+
+  getCodeLinkCandidateFiles(settings = this.getSettings()) {
+    if (!this.needsCodeLinkIndex(settings)) return [];
+    const files = [];
+    for (const file of this.getAllVaultFiles()) {
+      if (!isCodeLinkCandidatePath(file.path, file.stat?.size)) continue;
+      if (
+        this.isActiveCodeLinkExtension(settings, file.extension) ||
+        isManifestFilePath(file.path)
+      ) {
+        files.push(file);
+      }
+    }
+    return files;
+  }
+
+  isCodeLinksStale(settings = this.getSettings()) {
+    if (this.data?.code_links?.version !== CODE_LINK_VERSION) return true;
+    const stored = this.data?.code_links?.files || {};
+    const candidates = this.getCodeLinkCandidateFiles(settings);
+    if (candidates.length !== Object.keys(stored).length) return true;
+    for (const file of candidates) {
+      const stamp = readCachedFileStamp(stored[file.path]);
+      if (!stamp) return true;
+      const mtime = Number(file.stat?.mtime) || 0;
+      const size = Number(file.stat?.size) || 0;
+      if (stamp.mtime !== mtime || stamp.size !== size) return true;
+    }
+    return false;
+  }
+
+  scheduleCodeLinksSync() {
+    this._codeLinksDirty = true;
+    if (typeof globalThis.window?.setTimeout !== 'function') return;
+    if (this._codeLinksTimer) window.clearTimeout(this._codeLinksTimer);
+    this._codeLinksTimer = window.setTimeout(() => {
+      this._codeLinksTimer = null;
+      void this.ensureCodeLinksReady().catch(() => {});
+    }, 80);
+  }
+
+  async ensureCodeLinksReady(signal = null, settingsOverride = null) {
+    const activeSettings = settingsOverride || this.getSettings();
+    if (signal?.aborted) {
+      throw new GraphApiError('REQUEST_CANCELLED', 'Request cancelled before indexing file links.');
+    }
+    while (this._codeLinksPromise) {
+      await this._codeLinksPromise;
+      if (signal?.aborted) {
+        throw new GraphApiError(
+          'REQUEST_CANCELLED',
+          'Request cancelled while indexing file links.'
+        );
+      }
+      if (!this._codeLinksDirty && !this.isCodeLinksStale(activeSettings)) {
+        return this.getCodeLinksState();
+      }
+    }
+
+    const run = (async () => {
+      try {
+        this._codeLinksDirty = false;
+        const current = this.getCodeLinksState();
+        const nextFiles = { ...current.files };
+        const candidates = this.getCodeLinkCandidateFiles(activeSettings);
+        const candidateSet = new Set(candidates.map((f) => f.path));
+
+        let treeChanged = false;
+        for (const oldPath of Object.keys(nextFiles)) {
+          if (!candidateSet.has(oldPath)) {
+            delete nextFiles[oldPath];
+            treeChanged = true;
+          }
+        }
+
+        const workspacePaths = this.getAllVaultFiles()
+          .map((f) => f.path)
+          .filter(
+            (p) => typeof p === 'string' && !p.startsWith('.') && !p.includes('/node_modules/')
+          )
+          .sort();
+        const workspaceKey = workspacePaths.join('\n');
+        const prevWorkspaceKey = this._lastCodeWorkspaceKey;
+        this._lastCodeWorkspaceKey = workspaceKey;
+        if (
+          prevWorkspaceKey !== undefined
+            ? prevWorkspaceKey !== workspaceKey
+            : workspaceKey.length > 0
+        ) {
+          treeChanged = true;
+        }
+
+        const toRead = [];
+        for (const file of candidates) {
+          const mtime = Number(file.stat?.mtime) || 0;
+          const size = Number(file.stat?.size) || 0;
+          const stamp = readCachedFileStamp(nextFiles[file.path]);
+          if (!stamp || stamp.mtime !== mtime || stamp.size !== size) {
+            toRead.push({ file, mtime, size });
+          }
+        }
+
+        let contentChanged = false;
+        const CODE_READ_BATCH_SIZE = 16;
+        if (toRead.length > 0) {
+          this.setCodeLinksProgress({
+            active: true,
+            done: 0,
+            total: toRead.length,
+            phase: 'reading',
+          });
+          for (let offset = 0; offset < toRead.length; offset += CODE_READ_BATCH_SIZE) {
+            if (signal?.aborted) {
+              throw new GraphApiError('REQUEST_CANCELLED', 'Request cancelled during file read.');
+            }
+            const batch = toRead.slice(offset, offset + CODE_READ_BATCH_SIZE);
+            const texts = await Promise.all(
+              batch.map(async ({ file }) => {
+                try {
+                  return await this.app.vault.cachedRead(file);
+                } catch {
+                  return '';
+                }
+              })
+            );
+            if (signal?.aborted) {
+              throw new GraphApiError('REQUEST_CANCELLED', 'Request cancelled during file read.');
+            }
+            for (let i = 0; i < batch.length; i += 1) {
+              const { file, mtime, size } = batch[i];
+              nextFiles[file.path] = packParsedCodeFileEntry(
+                mtime,
+                size,
+                parseCodeFile(file.path, texts[i])
+              );
+            }
+            contentChanged = true;
+            this.setCodeLinksProgress({
+              active: true,
+              done: Math.min(offset + batch.length, toRead.length),
+              total: toRead.length,
+              phase: 'reading',
+            });
+            if (offset + CODE_READ_BATCH_SIZE < toRead.length) {
+              await new Promise((resolve) => globalThis.setTimeout(resolve, 0));
+            }
+          }
+        }
+
+        const needsResolve = contentChanged || treeChanged || !this._codeLinksResolvedOnce;
+        if (needsResolve) {
+          this.setCodeLinksProgress({
+            active: true,
+            done: toRead.length,
+            total: toRead.length,
+            phase: 'resolving',
+          });
+          const prevEdges = Array.isArray(this.data.code_links?.edges)
+            ? this.data.code_links.edges
+            : [];
+          const edges = resolveCodeEdges(nextFiles, workspacePaths);
+          const edgesChanged =
+            edges.length !== prevEdges.length ||
+            edges.some(
+              (edge, idx) =>
+                edge.source !== prevEdges[idx]?.source || edge.target !== prevEdges[idx]?.target
+            );
+          const versionChanged = this.data.code_links?.version !== CODE_LINK_VERSION;
+          this._codeLinksResolvedOnce = true;
+          this.data.code_links = { version: CODE_LINK_VERSION, files: nextFiles, edges };
+          if (contentChanged || treeChanged || edgesChanged || versionChanged) {
+            this.schedulePersist(250, { layout: false });
+            for (const view of this.getGraphViews()) view?.syncCodeLinkControls?.();
+            if (this.needsCodeLinkIndex(activeSettings)) {
+              this.scheduleRefreshAllViews({ passive: true });
+            }
+          }
+        }
+        return this.getCodeLinksState();
+      } finally {
+        this.setCodeLinksProgress({ active: false, done: 0, total: 0, phase: 'idle' });
+      }
+    })();
+
+    this._codeLinksPromise = run
+      .catch(() => null)
+      .finally(() => {
+        this._codeLinksPromise = null;
+      });
+    const result = await run;
+    if (this._codeLinksDirty || this.isCodeLinksStale(activeSettings)) {
+      return this.ensureCodeLinksReady(signal, settingsOverride);
+    }
+    return result;
   }
 
   addCustomLinks(pairs) {
@@ -2257,155 +2738,75 @@ export default class GraphFrontierPlugin extends Plugin {
     return next.removed;
   }
 
-  // Graph-data builder: assemble nodes/edges from markdown, links, and filter settings.
+  // Unified graph-data builder: all file formats follow the same node, link-group, and orphan rules.
   collectGraphData() {
     const settings = this.getSettings();
-    const includeAttachments = !settings.hide_attachments;
-    const excludedExtensions = new Set(
-      normalizeAttachmentExtensions(settings.excluded_attachment_extensions)
-    );
+    const fileRule = settings.file_types;
+    const selfLinks = settings.self_links;
+    const linkGroups = Array.isArray(settings.link_groups) ? settings.link_groups : [];
     const hideOrphans = !!settings.hide_orphans;
     const existingFilesOnly = !!settings.existing_files_only;
 
-    const markdownFiles = this.app.vault.getMarkdownFiles();
+    const allFiles = this.getAllVaultFiles();
+    const visibleFiles = [];
     const markdownSet = new Set();
     const nodeMap = new Map();
+    const staleTextFiles = [];
 
-    const staleNotes = [];
-    for (const file of markdownFiles) {
-      markdownSet.add(file.path);
-      if (this.noteLinesWanted && this.noteLines.get(file.path)?.mtime !== file.stat?.mtime)
-        staleNotes.push(file);
+    for (const file of allFiles) {
+      const ext = typeof file.extension === 'string' ? classifyFileExtension(file.extension) : '';
+      if (!isExtensionAllowedByRule(fileRule, ext)) continue;
+      visibleFiles.push(file);
+      if (ext === 'md') markdownSet.add(file.path);
+      if (
+        this.noteLinesWanted &&
+        (ext === 'md' || isCodeLinkableExtension(ext)) &&
+        this.noteLines.get(file.path)?.mtime !== file.stat?.mtime
+      ) {
+        staleTextFiles.push(file);
+      }
       nodeMap.set(file.path, {
         id: file.path,
-        label: file.basename,
-        meta: this.buildNodeMetaByPath(file.path, file, { isAttachment: false }),
+        label: file.basename || file.name || file.path.split('/').pop() || file.path,
+        meta: this.buildNodeMetaByPath(file.path, file, { fileType: ext }),
       });
     }
+
     if (this.noteLinesWanted) {
-      for (const path of this.noteLines.keys())
-        if (!markdownSet.has(path)) this.noteLines.delete(path);
-      if (staleNotes.length) this.readNoteLines(staleNotes);
+      const keptPaths = new Set(visibleFiles.map((f) => f.path));
+      for (const path of this.noteLines.keys()) {
+        if (!keptPaths.has(path)) this.noteLines.delete(path);
+      }
+      if (staleTextFiles.length) this.readNoteLines(staleTextFiles);
     }
 
-    const addNodeIfMissing = (nodeId, label, options = {}) => {
+    const addNodeIfMissing = (nodeId, label, extHint = '') => {
       if (nodeMap.has(nodeId)) return;
       nodeMap.set(nodeId, {
         id: nodeId,
         label,
-        meta: this.buildNodeMetaByPath(nodeId, null, {
-          isAttachment: options.isAttachment === true,
-        }),
+        meta: this.buildNodeMetaByPath(nodeId, null, { fileType: extHint }),
       });
     };
 
-    if (includeAttachments && settings.include_unlinked_attachments) {
-      for (const file of this.app.vault.getFiles()) {
-        if (file.extension.toLowerCase() === 'md') continue;
-        if (excludedExtensions.has(file.extension.toLowerCase())) continue;
-        addNodeIfMissing(file.path, file.basename, { isAttachment: true });
-      }
-    }
+    const extOfPath = (filePath, fallback = '') => {
+      const existingNode = nodeMap.get(filePath);
+      if (existingNode?.meta?.fileType !== undefined) return existingNode.meta.fileType;
+      const abs = this.app.vault.getAbstractFileByPath(filePath);
+      if (abs && typeof abs.extension === 'string') return classifyFileExtension(abs.extension);
+      const base =
+        String(filePath || '')
+          .split('/')
+          .pop() || '';
+      const dot = base.lastIndexOf('.');
+      return dot > 0 ? classifyFileExtension(base.slice(dot + 1)) : classifyFileExtension(fallback);
+    };
 
     const edgeSet = new Map();
     const edges = [];
     const touchedNodeIds = new Set();
-    const resolved = this.app.metadataCache.resolvedLinks || {};
-    // Links to missing files are kept apart, keyed by link text, as in the core graph.
-    const unresolved = existingFilesOnly ? {} : this.app.metadataCache.unresolvedLinks || {};
 
-    for (const [sourcePath, targets] of [
-      ...Object.entries(resolved),
-      ...Object.entries(unresolved),
-    ]) {
-      if (!markdownSet.has(sourcePath)) continue;
-      if (!targets || typeof targets !== 'object') continue;
-
-      for (const targetPath of Object.keys(targets)) {
-        if (sourcePath === targetPath) continue;
-
-        const targetAbs = this.app.vault.getAbstractFileByPath(targetPath);
-        const targetExists = !!targetAbs && typeof targetAbs.path === 'string';
-        const targetExt =
-          targetExists && typeof targetAbs.extension === 'string'
-            ? targetAbs.extension.toLowerCase()
-            : '';
-        const isAttachmentExisting =
-          targetExists && typeof targetAbs.extension === 'string' && targetExt !== 'md';
-
-        const unresolvedExtMatch = /\.([^./]+)$/u.exec(targetPath);
-        const unresolvedExt = unresolvedExtMatch ? unresolvedExtMatch[1].toLowerCase() : '';
-        const isAttachmentUnresolved =
-          !targetExists && unresolvedExt !== '' && unresolvedExt !== 'md';
-
-        if (!includeAttachments && (isAttachmentExisting || isAttachmentUnresolved)) continue;
-        if (
-          (isAttachmentExisting || isAttachmentUnresolved) &&
-          excludedExtensions.has(targetExists ? targetExt : unresolvedExt)
-        )
-          continue;
-        if (existingFilesOnly && !targetExists) continue;
-
-        const targetIsMarkdown = targetExists ? targetExt === 'md' : !isAttachmentUnresolved;
-        if (!targetIsMarkdown && !includeAttachments) continue;
-
-        const targetLabel =
-          targetExists && typeof targetAbs.basename === 'string'
-            ? targetAbs.basename
-            : targetPath.split('/').pop() || targetPath;
-
-        addNodeIfMissing(targetPath, targetLabel, {
-          isAttachment: isAttachmentExisting || isAttachmentUnresolved,
-        });
-
-        const pair =
-          sourcePath < targetPath
-            ? `${sourcePath}\u0000${targetPath}`
-            : `${targetPath}\u0000${sourcePath}`;
-
-        const existing = edgeSet.get(pair);
-        if (existing) {
-          if (existing.source !== sourcePath) existing.bidirectional = true;
-          continue;
-        }
-        const edge = {
-          source: sourcePath,
-          target: targetPath,
-        };
-        edgeSet.set(pair, edge);
-        edges.push(edge);
-        touchedNodeIds.add(sourcePath);
-        touchedNodeIds.add(targetPath);
-      }
-    }
-
-    const resolveManualEndpoint = (endpointId) => {
-      if (nodeMap.has(endpointId)) return true;
-      const abs = this.app.vault.getAbstractFileByPath(endpointId);
-      const exists = !!abs && typeof abs.path === 'string';
-      const extMatch = /\.([^./]+)$/u.exec(endpointId);
-      const ext =
-        exists && typeof abs.extension === 'string'
-          ? abs.extension.toLowerCase()
-          : extMatch
-            ? extMatch[1].toLowerCase()
-            : '';
-      const isAttachment = exists ? ext !== 'md' : ext !== '' && ext !== 'md';
-      if (isAttachment && (!includeAttachments || excludedExtensions.has(ext))) return false;
-      if (existingFilesOnly && !exists) return false;
-      const label =
-        exists && typeof abs.basename === 'string'
-          ? abs.basename
-          : endpointId.split('/').pop() || endpointId;
-      addNodeIfMissing(endpointId, label, { isAttachment });
-      return true;
-    };
-
-    for (const link of this.data.custom_links || []) {
-      const sourcePath = link?.source;
-      const targetPath = link?.target;
-      if (!sourcePath || !targetPath || sourcePath === targetPath) continue;
-      if (!resolveManualEndpoint(sourcePath) || !resolveManualEndpoint(targetPath)) continue;
+    const recordEdge = (sourcePath, targetPath, extra = {}) => {
       const pair =
         sourcePath < targetPath
           ? `${sourcePath}\u0000${targetPath}`
@@ -2415,13 +2816,103 @@ export default class GraphFrontierPlugin extends Plugin {
         if (existing.source !== sourcePath) existing.bidirectional = true;
         touchedNodeIds.add(sourcePath);
         touchedNodeIds.add(targetPath);
-        continue;
+        return;
       }
-      const edge = { source: sourcePath, target: targetPath, manual: true };
+      const edge = { source: sourcePath, target: targetPath, ...extra };
       edgeSet.set(pair, edge);
       edges.push(edge);
       touchedNodeIds.add(sourcePath);
       touchedNodeIds.add(targetPath);
+    };
+
+    // 1. Markdown links (when 'md' is visible and enabled in File links or any active Cross-type link group)
+    const mdLinksActive =
+      markdownSet.size > 0 &&
+      ((selfLinks && !selfLinks.hidden && isExtensionAllowedByRule(selfLinks, 'md')) ||
+        linkGroups.some(
+          (group) =>
+            !group?.hidden && Array.isArray(group.extensions) && group.extensions.includes('md')
+        ));
+    if (mdLinksActive) {
+      const resolved = this.app.metadataCache.resolvedLinks || {};
+      const unresolved = existingFilesOnly ? {} : this.app.metadataCache.unresolvedLinks || {};
+      for (const [sourcePath, targets] of [
+        ...Object.entries(resolved),
+        ...Object.entries(unresolved),
+      ]) {
+        if (!markdownSet.has(sourcePath)) continue;
+        if (!targets || typeof targets !== 'object') continue;
+
+        for (const targetPath of Object.keys(targets)) {
+          if (sourcePath === targetPath) continue;
+          const targetAbs = this.app.vault.getAbstractFileByPath(targetPath);
+          const targetExists = !!targetAbs && typeof targetAbs.path === 'string';
+          if (existingFilesOnly && !targetExists) continue;
+
+          const targetExt = targetExists
+            ? typeof targetAbs.extension === 'string'
+              ? classifyFileExtension(targetAbs.extension)
+              : ''
+            : extOfPath(targetPath, 'md');
+
+          if (!isExtensionAllowedByRule(fileRule, targetExt)) continue;
+          if (!canLinkExtensions(linkGroups, 'md', targetExt, selfLinks)) continue;
+
+          if (!nodeMap.has(targetPath)) {
+            const targetLabel =
+              targetExists && typeof targetAbs.basename === 'string'
+                ? targetAbs.basename
+                : targetPath.split('/').pop() || targetPath;
+            addNodeIfMissing(targetPath, targetLabel, targetExt);
+          }
+
+          recordEdge(sourcePath, targetPath);
+        }
+      }
+    }
+
+    // 2. Non-Markdown static file links from modular per-language analyzers
+    if (this.needsCodeLinkIndex(settings)) {
+      if (this.isCodeLinksStale(settings)) this.scheduleCodeLinksSync();
+      for (const link of this.data.code_links?.edges || []) {
+        const sourcePath = link?.source;
+        const targetPath = link?.target;
+        if (!sourcePath || !targetPath || sourcePath === targetPath) continue;
+        if (!nodeMap.has(sourcePath) || !nodeMap.has(targetPath)) continue;
+        const srcExt = nodeMap.get(sourcePath).meta.fileType;
+        const dstExt = nodeMap.get(targetPath).meta.fileType;
+        if (srcExt === 'md') continue;
+        if (!canLinkExtensions(linkGroups, srcExt, dstExt, selfLinks)) continue;
+        recordEdge(sourcePath, targetPath, { codeLink: true });
+      }
+    }
+
+    // 3. Manual custom links (always respected when both endpoints pass file_types)
+    const resolveManualEndpoint = (endpointId) => {
+      if (nodeMap.has(endpointId)) return true;
+      const abs = this.app.vault.getAbstractFileByPath(endpointId);
+      const exists = !!abs && typeof abs.path === 'string';
+      if (existingFilesOnly && !exists) return false;
+      const ext = exists
+        ? typeof abs.extension === 'string'
+          ? classifyFileExtension(abs.extension)
+          : ''
+        : extOfPath(endpointId, 'md');
+      if (!isExtensionAllowedByRule(fileRule, ext)) return false;
+      const label =
+        exists && typeof abs.basename === 'string'
+          ? abs.basename
+          : endpointId.split('/').pop() || endpointId;
+      addNodeIfMissing(endpointId, label, ext);
+      return true;
+    };
+
+    for (const link of this.data.custom_links || []) {
+      const sourcePath = link?.source;
+      const targetPath = link?.target;
+      if (!sourcePath || !targetPath || sourcePath === targetPath) continue;
+      if (!resolveManualEndpoint(sourcePath) || !resolveManualEndpoint(targetPath)) continue;
+      recordEdge(sourcePath, targetPath, { manual: true });
     }
 
     let nodes = Array.from(nodeMap.values());
@@ -2440,35 +2931,24 @@ export default class GraphFrontierPlugin extends Plugin {
         }
         const file = this.app.vault.getAbstractFileByPath(n.id);
         if (!file && existingFilesOnly) continue;
-        if (
-          n.attachment &&
-          (!includeAttachments ||
-            excludedExtensions.has((file?.extension || n.id.split('.').pop()).toLowerCase()))
-        )
-          continue;
-        if (
-          hideOrphans &&
-          !n.linked &&
-          !touchedNodeIds.has(n.id) &&
-          !(n.attachment && includeAttachments && settings.include_unlinked_attachments)
-        )
-          continue;
+        const ext =
+          typeof file?.extension === 'string'
+            ? classifyFileExtension(file.extension)
+            : extOfPath(n.id, n.attachment ? '' : 'md');
+        if (!isExtensionAllowedByRule(fileRule, ext)) continue;
+        if (hideOrphans && !n.linked && !touchedNodeIds.has(n.id)) continue;
         visible.add(n.id);
-        addNodeIfMissing(n.id, n.label || n.id, { isAttachment: n.attachment });
+        addNodeIfMissing(n.id, n.label || n.id, ext);
       }
       nodes = [...nodeMap.values()].filter((n) => visible.has(n.id));
       filteredEdges = exported.edges.filter((e) => visible.has(e.source) && visible.has(e.target));
     } else if (hideOrphans) {
-      const keepUnlinkedOther = includeAttachments && settings.include_unlinked_attachments;
-      const keepIds = touchedNodeIds;
-      nodes = nodes.filter(
-        (node) => keepIds.has(node.id) || (keepUnlinkedOther && node.meta?.isAttachment)
-      );
+      nodes = nodes.filter((node) => touchedNodeIds.has(node.id));
       const keepSet = new Set(nodes.map((node) => node.id));
       filteredEdges = edges.filter((edge) => keepSet.has(edge.source) && keepSet.has(edge.target));
     }
 
-    this.groupSuggestionIndex = this.buildGroupSuggestionIndex(markdownFiles);
+    this.groupSuggestionIndex = this.buildGroupSuggestionIndex(visibleFiles);
     nodes.push(...darkEnergyNodes(this.data.dark_energy));
     nodes.push(...subgraphNodes(this.data.subgraphs));
     return { nodes, edges: filteredEdges };
@@ -2489,15 +2969,15 @@ export default class GraphFrontierPlugin extends Plugin {
   }
 
   followLocalGraphFile(file) {
-    if (!file || String(file.extension || '').toLowerCase() !== 'md') return;
+    if (!file || typeof file.extension !== 'string') return;
     for (const leaf of this.app.workspace.getLeavesOfType(LOCAL_GRAPHFRONTIER_VIEW_TYPE)) {
       leaf.view?.followFile(file);
     }
   }
 
   async openLocalGraphFrontierView(file = this.app.workspace.getActiveFile()) {
-    if (!file || String(file.extension || '').toLowerCase() !== 'md') {
-      new Notice('Open a Markdown note first');
+    if (!file || typeof file.extension !== 'string') {
+      new Notice('Open a file first');
       return;
     }
     const workspace = this.app.workspace;

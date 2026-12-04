@@ -13,6 +13,25 @@ const page = {
   offset: z.number().int().nonnegative().optional(),
   limit: number(1, 500).int().optional(),
 };
+const fileTypesRuleSchema = z
+  .object({
+    mode: z.enum(['only', 'except']),
+    extensions: z.array(z.string().max(4096)).max(4096),
+  })
+  .strict();
+
+const selfLinksRuleSchema = fileTypesRuleSchema
+  .extend({
+    hidden: z.boolean().optional(),
+  })
+  .strict();
+
+const crossLinkGroupSchema = z
+  .object({
+    extensions: z.array(z.string().max(4096)).max(4096),
+    hidden: z.boolean().optional(),
+  })
+  .strict();
 const visuals = Object.fromEntries(
   NODE_VISUAL_SETTINGS.map((s) => [
     s.key,
@@ -36,7 +55,6 @@ const settings = Object.fromEntries(
   ])
 );
 Object.assign(settings, visuals, {
-  attachment_node_color: color.nullable(),
   node_border_width: number(0, 2),
   edge_color: color.nullable(),
   hover_highlight_color: color.nullable(),
@@ -44,17 +62,19 @@ Object.assign(settings, visuals, {
   grid_color: color.nullable(),
   grid_opacity: number(0, 1).nullable(),
   edge_opacity: number(0, 1),
-  excluded_attachment_extensions: z.array(z.string().max(4096)).max(4096),
+  file_types: fileTypesRuleSchema,
+  self_links: selfLinksRuleSchema,
+  link_groups: z.array(crossLinkGroupSchema).max(128),
   grid_step: number(5, 50).multipleOf(5),
   grid_line_width: number(0.1, 2).multipleOf(0.1),
   base_link_strength: number(1, 100),
   link_distance: number(1, 50),
   repel_strength: number(3, 200),
   repel_radius: number(20, 1000),
+  orphan_push: number(0, 20),
+  orphan_pushback: number(0, 1),
   center_strength: number(1, 100),
-  damping: number(0.01, 0.9),
   strong_pull_multiplier: number(1, 20),
-  orbit_distance: number(1, 100),
   search_mode: z.enum(['find', 'filter']),
   group_hide_mode: z.enum(['hide', 'exclude']),
 });
@@ -87,9 +107,9 @@ const tools = [
   ],
   [
     'node_lists',
-    'Create, rename or delete a vault-wide node list; add/remove/replace exact vault-relative paths. No note writes or physics changes. Unknown file paths are retained.',
+    'Create, rename, duplicate or delete a vault-wide node list; add/remove/replace exact vault-relative paths. No note writes or physics changes. Unknown file paths are retained.',
     {
-      action: z.enum(['create', 'rename', 'delete', 'add', 'remove', 'replace']),
+      action: z.enum(['create', 'rename', 'delete', 'duplicate', 'add', 'remove', 'replace']),
       listId: z
         .string()
         .regex(/^[a-zA-Z0-9_-]{1,128}$/)
@@ -137,7 +157,7 @@ const tools = [
   ],
   [
     'edit_rules',
-    'Add, update, remove, replace or clear ordered groups, blacklist or whitelist. Use explicit typed queries name:, path:, file:, tag:, line:, section:, [property]:.',
+    'Add, update, remove, replace or clear ordered groups, blacklist or whitelist. Use explicit typed queries name:, path:, file:, file-type:, tag:, line:, section:, [property]:.',
     {
       ...ref,
       list: z.enum(['groups', 'blacklist', 'whitelist']),
@@ -230,7 +250,7 @@ const tools = [
       id: id.optional(),
       name: z.string().min(1).max(300).optional(),
       queries: z.array(z.string().min(1).max(4096)).min(1).max(100).optional(),
-      strength: number(0, 100).optional(),
+      strength: number(0, 500).optional(),
       repulsion: number(0, 100).optional(),
       x: position.x.optional(),
       y: position.y.optional(),
@@ -262,6 +282,20 @@ const tools = [
         .optional(),
     },
     'editLinks',
+  ],
+  [
+    'get_code_links',
+    'Lazily index non-Markdown static file dependencies (using mtime+size in data.json) and return bounded matching links and summary without altering canvas visibility.',
+    {
+      ...readRef,
+      ...page,
+      paths: z.array(id).max(200).optional(),
+      direction: z.enum(['both', 'outgoing', 'incoming']).optional(),
+      extensions: z.array(z.string().max(64)).max(100).optional(),
+      visibleOnly: z.boolean().optional(),
+    },
+    'getCodeLinks',
+    true,
   ],
   [
     'edit_annotations',

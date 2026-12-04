@@ -222,6 +222,19 @@ async function main() {
     plugins: [standaloneMcpNodePlugin()],
   });
 
+  await esbuild.build({
+    absWorkingDir: GF_ROOT,
+    entryPoints: [path.join(GF_ROOT, 'src', 'links', 'languages', 'documents.js')],
+    outfile: path.join(OUT_DIR, 'links-node.cjs'),
+    bundle: true,
+    format: 'cjs',
+    platform: 'node',
+    target: 'node20',
+    minify: false,
+    legalComments: 'none',
+    nodePaths: [path.join(GF_ROOT, 'node_modules')],
+  });
+
   console.log('Built GraphFrontier Standalone bundles in', OUT_DIR);
 }
 

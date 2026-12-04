@@ -665,10 +665,9 @@ test('hover color drives highlighted edges and the hover ring', (t) => {
   );
 });
 
-test('legacy render settings migrate once, keeping originals', (t) => {
-  const { migrateLegacyNodeSize } = loadSource('render-migration.js');
+test('legacy render settings migrate once via centralized migrations module', (t) => {
+  const { migrateLegacyNodeSize, migrateDataObject } = loadSource('migrations.js');
   assert.equal(migrateLegacyNodeSize(1), 1);
-  // s = 3: the old cap gave radius 6, i.e. 6 / 2.2 = 2.73, clamped to the new maximum 2.
   assert.equal(migrateLegacyNodeSize(3), 2);
   assert.equal(migrateLegacyNodeSize(1.5), 1.5, 'uncapped sizes keep their value');
   assert.equal(migrateLegacyNodeSize(2), 4 / 2.2);
@@ -682,45 +681,36 @@ test('legacy render settings migrate once, keeping originals', (t) => {
     node_visual_settings: { a: { node_size_scale: 4, edge_width_scale: 0.05 } },
   };
   for (const dpr of [1, 2]) {
-    const { plugin } = fixture(t, structuredClone(legacyData));
+    const mig = migrateDataObject(structuredClone(legacyData), { devicePixelRatio: dpr });
+    const { plugin } = fixture(t, mig.data);
     const settings = plugin.getSettings();
     assert.equal(settings.node_size_scale, 2);
     assert.equal(plugin.data.node_visual_settings.a.node_size_scale, 2);
     assert.equal(plugin.data.saved_layout_settings.node_size_scale, 2);
-    assert(!('render_model' in plugin.data), 'not marked before edge widths convert');
-    assert.equal(plugin.data.legacy_render_settings.pending_edge_dpr, true);
-    assert.equal(plugin.data.legacy_render_settings.settings.node_size_scale, 3);
-
-    assert.equal(plugin.applyPendingRenderMigration(dpr), true);
     assert.equal(settings.edge_width_scale, Math.min(5, 0.6 * dpr));
     assert.equal(plugin.data.saved_layout_settings.edge_width_scale, dpr);
     assert.equal(plugin.data.node_visual_settings.a.edge_width_scale, 0.1);
-    assert.equal(plugin.data.render_model, 2);
-    assert.equal(plugin.data.legacy_render_settings.dpr, dpr);
-    assert.equal(plugin.data.legacy_render_settings.settings.edge_width_scale, 0.6);
+    assert.equal(plugin.data.version, '0.9.8');
+    assert(!('render_model' in plugin.data));
+    assert(!('legacy_render_settings' in plugin.data));
     assert(!('painted_edge_width' in settings));
 
-    // Once marked, neither another call nor a reload converts again.
-    assert.equal(plugin.applyPendingRenderMigration(3), false);
+    // Once migrated to 0.9.8, reloading does not migrate again.
     const reloaded = plugin.normalizeData(JSON.parse(JSON.stringify(plugin.data)));
     assert.equal(reloaded.settings.node_size_scale, 2);
     assert.equal(reloaded.settings.edge_width_scale, Math.min(5, 0.6 * dpr));
-    assert.equal(reloaded.render_model, 2);
-    assert.equal(reloaded.legacy_render_settings.dpr, dpr);
+    assert.equal(reloaded.version, '0.9.8');
   }
 
-  // A pending record survives reload without migrating node sizes twice.
-  const { plugin } = fixture(t, structuredClone(legacyData));
-  const again = plugin.normalizeData(JSON.parse(JSON.stringify(plugin.data)));
-  assert.equal(again.settings.node_size_scale, 2);
-  assert.equal(again.legacy_render_settings.pending_edge_dpr, true);
-
-  // Fresh data is current immediately.
-  assert.equal(plugin.normalizeData({}).render_model, 2);
+  assert.equal(fixture(t).plugin.normalizeData({}).version, '0.9.8');
 });
 
-test('layout files without the render model migrate on load and save with the mark', async (t) => {
+test('layout files without version migrate on load and rewrite cleanly with version 0.9.8', async (t) => {
   const { plugin, view, putLayout } = fixture(t);
+  globalThis.window = { ...globalThis.window, devicePixelRatio: 2 };
+  t.after(() => {
+    delete globalThis.window;
+  });
   putLayout(
     {
       settings: { node_size_scale: 4, edge_width_scale: 0.5 },
@@ -732,14 +722,14 @@ test('layout files without the render model migrate on load and save with the ma
   assert.equal(read.status, 'ok');
   const loaded = plugin.normalizeData(read.data);
   assert.equal(loaded.settings.node_size_scale, 2);
-  assert.equal(loaded.legacy_render_settings.pending_edge_dpr, true);
+  assert.equal(loaded.settings.edge_width_scale, 1);
+  assert.equal(loaded.version, '0.9.8');
   plugin.data = loaded;
-  view.contentEl = { win: { devicePixelRatio: 2 } };
-  plugin.applyPendingRenderMigration(2);
   const snapshot = view.captureLayoutSnapshot('old.json');
-  assert.equal(snapshot.render_model, 2);
+  assert.equal(snapshot.version, '0.9.8');
   assert.equal(snapshot.settings.edge_width_scale, 1);
-  assert.equal(snapshot.legacy_render_settings.dpr, 2);
+  assert(!('render_model' in snapshot));
+  assert(!('legacy_render_settings' in snapshot));
 });
 
 test('dragging onto a hidden holder shows a faint marker and name, grid shown or not', (t) => {
