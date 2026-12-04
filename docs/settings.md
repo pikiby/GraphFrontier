@@ -13,7 +13,7 @@ field (default: **Alt**; **None** disables it). On conflicting shortcuts, node
 selection takes priority, followed by Add to search, then quick preview.
 Local GraphFrontier starts with its settings panel hidden; click **Show** to open it.
 
-**Simulation** -> **Physics steps** (1–5, default 3) sets how many physics steps run per frame:
+**Simulation** -> **Physics steps** (1–5, default 1) sets how many physics steps run per 60 Hz real-time tick (paced automatically regardless of monitor refresh rate):
 more steps settle the graph faster. Steps stop for that frame once they take 8 ms, and dragging
 always takes one step per frame. HTML exports run the same number of steps.
 
@@ -23,51 +23,12 @@ always takes one step per frame. HTML exports run the same number of steps.
 - `Existing files only`: hide unresolved links or non-existing targets
 - `Show orphans`: show/hide nodes with no links
 
-`Show attachments` sits in `Settings` -> `Groups` -> `Filters` and is the visibility toggle
-for non-Markdown graph nodes. When enabled, it reveals the file types search,
-`Show unlinked attachments` (off by default, stored per layout) and the attachment node color.
-When both are enabled, all vault non-Markdown files are included, even without note links.
-`Show orphans` still applies: unlinked attachments remain hidden when it is off.
+The collapsible `Files` subsection on the `Files` tab manages displayed file formats, same-extension `File links`, and visibility toggles, with `Cross-type link groups` and `Custom lists` below it:
 
-The `File types` search appears only with `Show attachments` enabled. It uses the
-full-width shared search field and suggestion menu, without a separate left label.
-The permanent `File type:` prefix stays visible and protected while editing and
-in the selection summary (`All file types`, selected formats, or `No file types`).
-Each selection immediately updates that summary while keeping the menu and active
-filter intact. The next typing starts a fresh query; `pdf` and `.PDF` match alike.
-Focusing starts an empty query after the prefix, not a search for that summary.
-The inline clear button clears only the search, never the selection.
-Focus, click, or type in the input to open an anchored menu; typing filters the
-scrollable list without moving focus from the inline input. The menu lists actual non-Markdown vault extensions
-and file counts (case-insensitive), including `No extension`. Counts refresh each
-time the control opens. Checked formats are allowed; both linked and unlinked
-attachments obey the filter, and excluded attachments' links are omitted.
-The menu is capped at 248px (about six 34px rows), with a separately scrolling
-list and pinned compact `All` / `None` controls. It fits above or below the input
-within the visible viewport, including when the mobile keyboard opens.
-`All` / `None` actions affect matched formats while searching, or all
-current formats with an empty query. Mouse and keyboard selections keep the shared
-menu open. Escape, blur, or an outside click closes it and restores the summary
-without reopening it.
-Exclusions are stored per layout in `excluded_attachment_extensions`
-(lowercase strings, `""` for no extension); missing formats retain their exclusions,
-and newly encountered formats are allowed by default. The same array can be patched
-through the settings API. Markdown and existing global filter rules are unchanged.
-Changing either attachment toggle refreshes graph data; no file or folder selection is needed.
-`Attachment node color` uses the existing color picker and is stored per layout as
-`attachment_node_color`: a hex color or `null` (default). Null inherits the actual
-`Node color`, including custom colors in existing layouts; the picker displays that
-inherited color until chosen. The settings API accepts `null` to restore inheritance.
-Color priority is individual node color, matching group, attachment default (attachments
-only), then global node color. Notes are unchanged.
-Attachments use the same global/individual `Node size`, global `Link distance` and
-ordinary topology-based forces as notes. Labels use the same zoom thresholds and
-individual text overrides. Attachment labels include the file extension, preserving
-its case, in the graph and static HTML export. Hover highlighting and ordinary labels
-remain, but there is no separate hover name plate. Manual exact/grid/orbit pinning is unchanged.
-Legacy attachment size, link-distance and interaction settings are discarded on load,
-including saved layout settings and the old individual attachment-size override.
-Other settings, overrides, positions and pins are preserved; no replacement overrides are created.
+- `Show orphans` (`hide_orphans`, inverted): hides or shows files of any displayed format that currently have no active links.
+- `File types` (`file_types`, defaults to `{ mode: 'only', extensions: ['md'] }`): searchable multi-select checklist of formats present in the vault (with `No extension` first, irregular/timestamp/long tails grouped into `Other`, and standard extensions such as `.md`, `.7z`, `.sqlite3`, `.c++` listed alphabetically). Newly enabled standard formats are automatically enabled in `File links` (`self_links`) while leaving existing `Cross-type link groups` untouched. Keeping the dropdown open preserves your typed search query (summaries update when closed); hovering or keyboard-highlighting any row reveals **Only** (`Alt+click` on the row or checkbox does the same) to select strictly that format, and typing a search swaps the bulk actions to **Only matching** (replaces selection with matching formats) and **Clear all** (clears all formats including hidden non-matching ones).
+- `File links` (`self_links`, defaults to `{ mode: 'only', extensions: ['md'] }`): searchable multi-select checklist of displayed standard extensions governing same-extension links (`ext <-> ext`, such as `.md <-> .md` or `.py <-> .py`; `Other` files never self-link automatically), with `Only` / `Only matching` / `Clear all`, an inline eye toggle (`Alt+click` solos `File links` across both `File links` and `Cross-type link groups` and sets optional `hidden: true`), and an inline indexing status indicator.
+- `Cross-type link groups` (`link_groups`, defaults to `[]`): zero or more explicit extension groups (`{ extensions: string[], hidden?: true }`) built on the shared row controller alongside `Groups` and `Filters`, each with a drag handle, an inline eye toggle (`Alt+click` solos that group across `File links` and `Cross-type link groups`), and a submenu (`Duplicate cross-type link group`, `Show only this cross-type link group` / `Restore cross-type link groups`, `Delete cross-type link group`). Distinct formats checked together in the same row connect across formats (for example, checking `.md` and `.py` lets `.md` link to `.py` without enabling `.py <-> .py` internal links, and `Other` can be bridged with `.md` when grouped). Row summaries always list the selected extensions explicitly without collapsing into `All displayed types`. Queries (`Groups`/`Filters`) match `Other` files via `ext:other` (`ext:__other__`). Markdown notes in Obsidian continue to use Obsidian's built-in cache, while non-Markdown code, markup, config, and plain-text files (`.txt`, `.rst`, `.adoc`) are indexed lazily and only for active non-Markdown extensions via the regex-free scanner and cached in `data.json` (using compact `"mtime:size"` strings for files with no extracted references). Standalone and VS Code share the same regex-free scanner for Markdown.
 
 ## Visual Controls
 
@@ -75,8 +36,9 @@ The sidebar order is `Search`, `Settings`, `Layout`. Search and layout actions a
 Settings has four compact tabs: `Groups`, `Display`, `Physics`, `Sets`. Groups holds two
 collapsible subgroups, Groups and Filters: one list of rules and, below a divider,
 `Show only groups` (hide notes that match no group), `Existing files only`, `Show orphans` and
-`Show attachments`. Each rule's three-dot button opens a menu with an
-**Exclude / Include only** switch (blacklist / whitelist) and Delete rule; in Groups,
+`Show attachments`. Each group's swatch button opens a menu with visual overrides, Strong pull,
+**Duplicate group** and **Delete group**; each rule's three-dot button opens a menu with an
+**Exclude / Include only** switch (blacklist / whitelist), **Duplicate rule** and **Delete rule**; in Groups,
 Filters and Custom lists rows are reordered by their handle, the handle and buttons appear once
 you finish editing a row, and each editor keeps a single empty row; a
 summary shows how many notes the rules hide; Sets holds three
@@ -252,7 +214,7 @@ you press Enter or leave the field.
 Open **Settings → GraphFrontier → Node lists** to create, rename or delete lists and
 search all lists and edit their members. Open a list to see filenames and paths,
 remove members, or use **Add files...** to search the vault and select multiple files.
-Rename, delete and **Copy list ID** are in the list's **...** menu. The node menu's
+Rename, **Duplicate list**, delete and **Copy list ID** are in the list's **...** menu. The node menu's
 **Add to list** also supports a multi-node selection. Use `list:` in a group's
 query to select a list by ID or name. New lists take their ID from the name when it has
 Latin letters or digits, so a group keeps working after its list is deleted and created again.
@@ -268,7 +230,8 @@ membership changes.
 
 Every saved layout is a row, like groups and Custom lists; the active one is outlined.
 Click a row to make that layout active. Its round button opens **Rename** (edit the name in
-place, saved on Enter or blur) and **Delete layout**. Type a name in the last row,
+place, saved on Enter or blur), **Duplicate layout** and **Delete layout**. Drag a layout by its handle to reorder it.
+Type a name in the last row,
 **New layout...**, to save the current graph as a new layout and make it active; an existing
 name is never overwritten.
 

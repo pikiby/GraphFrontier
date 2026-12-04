@@ -1,9 +1,9 @@
 {
   "name": "graphfrontier",
-  "version": "0.9.7",
+  "version": "0.9.8",
   "private": true,
   "description": "GraphFrontier Obsidian plugin",
-  "license": "MIT",
+  "license": "Elastic-2.0",
   "main": "dist/main.js",
   "scripts": {
     "build": "node esbuild.config.mjs production",

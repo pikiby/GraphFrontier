@@ -116,8 +116,19 @@ test('manual physics kick wakes once, batches normally and stops at equilibrium'
   assert.equal(f.frames.size, 1);
   f.drain();
   assert.equal(steps, 8);
-  assert.equal(f.rendered.length, 3);
+  assert.equal(f.rendered.length, 8);
   assert.equal(f.frames.size, 0);
+
+  const fast = setup(t, { physics_steps_per_frame: 3 });
+  let fastSteps = 0;
+  fast.view.stepSimulation = () => {
+    if (++fastSteps === 8) fast.view.layoutPaused = true;
+  };
+  fast.view.kickLayoutSearch();
+  fast.drain();
+  assert.equal(fastSteps, 8);
+  assert.equal(fast.rendered.length, 8);
+  assert.equal(fast.frames.size, 0);
 });
 
 test('raw settings/individual/group/rule writes wake sleeping view and invalidate only on events', (t) => {
@@ -450,3 +461,44 @@ test('hidden active physics is not mistaken for settled autosave time', async (t
   assert.equal(f.view.nodes[0].vx, 3);
   assert.equal(f.view.layoutAutosaveDirty, true);
 });
+
+for (const hz of [60, 120, 144]) {
+  test(`physics paces at 60 Hz real-time rate on ${hz} Hz displays without sub-frame autosave increments`, (t) => {
+    const f = setup(t, { layout_autosave: true, physics_steps_per_frame: 1 });
+    const { stepLayoutAutosave } = loadSource('physics.js');
+    let steps = 0;
+    t.mock.method(performance, 'now', () => 0);
+    f.view.stepSimulation = () => {
+      steps++;
+      stepLayoutAutosave(f.view, true);
+    };
+    f.view.layoutAutosaveDirty = true;
+    f.view.layoutPaused = false;
+    f.view.requestFrame();
+    let tMs = 1000 / hz;
+    const driveNext = () => {
+      const [id, callback] = f.frames.entries().next().value || [];
+      assert(callback, 'frame scheduled');
+      f.frames.delete(id);
+      callback(tMs);
+    };
+    driveNext();
+    assert.equal(steps, 1, 'initial frame steps immediately');
+    for (let i = 0; i < hz; i++) {
+      tMs += 1000 / hz;
+      driveNext();
+    }
+    assert.equal(steps, 61, `${hz} Hz runs 60 paced steps per second after initial step`);
+    assert.equal(f.rendered.length, hz + 1, 'canvas still renders every display refresh');
+
+    // On a 0-step sub-frame while settling, layoutStillFrames must not advance until the next step.
+    f.view.stepSimulation = () => stepLayoutAutosave(f.view, false);
+    f.view.layoutStillFrames = 5;
+    tMs += 4;
+    driveNext();
+    assert.equal(f.view.layoutStillFrames, 5);
+    tMs += 1000 / 60;
+    driveNext();
+    assert.equal(f.view.layoutStillFrames, 6);
+  });
+}

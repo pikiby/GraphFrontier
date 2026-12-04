@@ -44,6 +44,8 @@ function cleanData(plugin, data) {
     )
   );
   delete result.view_state.settings_tab;
+  delete result.view_state.layout_order;
+  delete result.code_links;
   return result;
 }
 
@@ -151,7 +153,7 @@ class BackupManager {
     this.ready = true;
     if (this.blocked)
       new Notice(
-        'GraphFrontier backup found. Open Backups to restore it or explicitly replace it. The copy is protected.'
+        'GraphFrontier backup found. Open backups to restore it or explicitly replace it. The copy is protected.'
       );
     else this.schedule();
   }
@@ -222,12 +224,14 @@ class BackupManager {
       layouts.push({ name, data: cleanData(this.plugin, stored) });
     }
     const active = this.plugin.getActiveLayoutFileName();
+    const layoutOrder = this.plugin.getLayoutOrder();
     const activeLayout = layouts.find((layout) => layout.name === active);
     // Unsaved canvas edits must not replace the last saved layout in the backup.
     if (activeLayout) {
       data = copy(activeLayout.data);
       data.active_layout_name = active;
     } else layouts.push({ name: active, data: copy(data) });
+    if (layoutOrder.length) data.view_state.layout_order = layoutOrder;
     if (revision !== this.plugin._persistRevision)
       throw new BackupSnapshotChanged('Settings changed while preparing backup. Retry.');
     return {
@@ -378,6 +382,7 @@ class BackupManager {
             for (const [path, text] of updates) await adapter.write(path, text);
             const data = cleanData(p, bundle.data);
             data.view_state.settings_tab = p.getSettingsTab();
+            data.view_state.layout_order = p.normalizeData(bundle.data).view_state.layout_order;
             await p.saveData({ ...data, backups: this.preferences });
             data.view_state.settings_tab = p.getSettingsTab();
             p.data = data;

@@ -251,6 +251,7 @@ function fixture(t, data = {}) {
   let timerId = 0;
   const oldWindow = globalThis.window;
   globalThis.window = {
+    ...(oldWindow?.devicePixelRatio ? { devicePixelRatio: oldWindow.devicePixelRatio } : {}),
     setTimeout(callback) {
       timers.set(++timerId, callback);
       return timerId;
@@ -300,8 +301,20 @@ function fixture(t, data = {}) {
   const plugin = new GraphFrontierPlugin(app);
   t.after(() => plugin.mcp?.stop());
   // Fixtures describe current-model data unless a test opts into legacy migration.
-  if (!('render_model' in data) && !('legacy_render_settings' in data))
-    data = { render_model: 2, ...data };
+  const hasExplicitLegacy =
+    'version' in data ||
+    'render_model' in data ||
+    'legacy_render_settings' in data ||
+    'subgraph_coordinates' in data ||
+    (data.settings &&
+      typeof data.settings === 'object' &&
+      ('hide_attachments' in data.settings ||
+        'include_unlinked_attachments' in data.settings ||
+        'excluded_attachment_extensions' in data.settings ||
+        'show_code_links' in data.settings ||
+        'orbit_distance_multiplier' in data.settings ||
+        'label_min_zoom' in data.settings));
+  if (!hasExplicitLegacy) data = { version: '0.9.8', ...data };
   plugin.data = plugin.normalizeData(data);
   plugin.loadData = async () => JSON.parse(JSON.stringify(data));
   plugin.saveData = async (next) => preferences.push(JSON.parse(JSON.stringify(next)));

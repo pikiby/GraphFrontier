@@ -2,6 +2,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const zlib = require('node:zlib');
 
 const REQUIRED_VSIX_ENTRIES = [
   '[Content_Types].xml',
@@ -26,7 +27,7 @@ const FORBIDDEN_VSIX_PREFIXES = [
 
 const FORBIDDEN_VSIX_EXACT = new Set(['extension/dist/workspace-controller.cjs']);
 
-function listZipEntries(zipPath) {
+function readZipIndex(zipPath) {
   const buf = fs.readFileSync(zipPath);
   let eocdOffset = -1;
   for (let i = buf.length - 22; i >= Math.max(0, buf.length - 65557); i--) {
@@ -39,19 +40,42 @@ function listZipEntries(zipPath) {
   const totalEntries = buf.readUInt16LE(eocdOffset + 10);
   const cdOffset = buf.readUInt32LE(eocdOffset + 16);
   let ptr = cdOffset;
-  const names = [];
+  const entries = [];
   for (let i = 0; i < totalEntries; i++) {
     if (ptr + 46 > buf.length || buf.readUInt32LE(ptr) !== 0x02014b50) {
       throw new Error(`${zipPath}: invalid ZIP central directory header at ${ptr}`);
     }
+    const method = buf.readUInt16LE(ptr + 10);
+    const compressedSize = buf.readUInt32LE(ptr + 20);
     const nameLen = buf.readUInt16LE(ptr + 28);
     const extraLen = buf.readUInt16LE(ptr + 30);
     const commentLen = buf.readUInt16LE(ptr + 32);
+    const localHeaderOffset = buf.readUInt32LE(ptr + 42);
     const name = buf.toString('utf8', ptr + 46, ptr + 46 + nameLen);
-    names.push(name);
+    entries.push({ name, method, compressedSize, localHeaderOffset });
     ptr += 46 + nameLen + extraLen + commentLen;
   }
-  return names;
+  return { buf, entries };
+}
+
+function listZipEntries(zipPath) {
+  return readZipIndex(zipPath).entries.map((entry) => entry.name);
+}
+
+function readZipEntryBuffer(zipPath, entryName) {
+  const { buf, entries } = readZipIndex(zipPath);
+  const targetLower = entryName.toLowerCase();
+  const match = entries.find((entry) => entry.name.toLowerCase() === targetLower);
+  if (!match) throw new Error(`${zipPath}: missing ZIP entry ${entryName}`);
+  const localNameLen = buf.readUInt16LE(match.localHeaderOffset + 26);
+  const localExtraLen = buf.readUInt16LE(match.localHeaderOffset + 28);
+  const dataStart = match.localHeaderOffset + 30 + localNameLen + localExtraLen;
+  const slice = buf.subarray(dataStart, dataStart + match.compressedSize);
+  if (match.method === 0) return slice;
+  if (match.method === 8) return zlib.inflateRawSync(slice);
+  throw new Error(
+    `${zipPath}: unsupported ZIP compression method ${match.method} for ${entryName}`
+  );
 }
 
 function checkVscodeRelease(rootDir, { tag } = {}) {
@@ -184,6 +208,13 @@ function checkVscodeRelease(rootDir, { tag } = {}) {
     }
     check(!FORBIDDEN_VSIX_EXACT.has(lower), `${vsixPath}: forbidden test-only entry (${entry})`);
   }
+
+  const packagedReadme = readZipEntryBuffer(vsixPath, 'extension/readme.md').toString('utf8');
+  check(
+    !/<img\b[^>]*\bsrc=["'][^"']*\.svg(?:[?#][^"']*)?["']/i.test(packagedReadme) &&
+      !/!\[[^\]]*\]\([^)]*\.svg(?:[?#][^)]*)?\)/i.test(packagedReadme),
+    `${vsixPath}: extension/readme.md must not contain .svg image references (rejected by VS Code Marketplace)`
+  );
 
   return { version, vsixPath, entryCount: entries.length };
 }

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.8
+
+- Unified file model with optional non-Markdown vault links (code, config, documents), lazy workspace content indexing, and extension-based group filtering.
+- Reworked graph physics with unified `Repel` / `Gravity`, grid-scaled step budgets, soft spring caps, and continuous slider migration from legacy layouts.
+- Updated license to Elastic License 2.0 (`Elastic-2.0`), added trademark/logo policy (`TRADEMARKS.md`), and hardened VSIX Marketplace README SVG sanitization.
+
 ## 0.9.7
 
 - Synced VS Code & Open VSX (Cursor, Windsurf, VSCodium) release version with the GraphFrontier 0.9.7 monorepo engine.

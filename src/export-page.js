@@ -6,6 +6,7 @@ import { setIcon } from 'obsidian';
 import viewerSource from './viewer-source.js';
 import { buildPageHtml } from './export-html.js';
 import { captureIcon } from './export-icon.js';
+import { isCodeLinkCandidatePath } from './links/index.js';
 
 function hasExportPage() {
   return typeof viewerSource.viewerScript === 'string' && viewerSource.viewerScript.length > 0;
@@ -79,6 +80,7 @@ const PER_NODE_KEYS = [
 
 function keepNodes(layout, keep) {
   const result = { ...layout };
+  delete result.code_links;
   for (const key of PER_NODE_KEYS) {
     const value = layout[key];
     if (!value || typeof value !== 'object') continue;
@@ -161,7 +163,6 @@ async function captureExportSnapshot(view, options = {}) {
           source.plugin.getSettings().hide_orphans ||
           n.degree > 0 ||
           !!source.topologyNeighborsById?.get(n.id)?.size,
-        attachment: n.meta?.isAttachment === true,
       })),
     edges: source.edges
       .filter((e) => ids.has(e.source) && ids.has(e.target))
@@ -189,6 +190,16 @@ async function captureExportSnapshot(view, options = {}) {
     for (const id of ids) includedIds.add(id);
   }
   pluginFiles[plugin.getLayoutFileRelativePath(layoutName)] = JSON.stringify(liveLayout);
+  const exportedLayoutOrder =
+    !explicit && modules.layouts
+      ? plugin.getLayoutOrder().filter((name) => name === layoutName || name in layoutGraphs)
+      : [];
+  const pluginData = exportedLayoutOrder.length
+    ? {
+        ...liveLayout,
+        view_state: { ...liveLayout.view_state, layout_order: exportedLayoutOrder },
+      }
+    : liveLayout;
   const listsPath = plugin.nodeListStore?.path;
   if (listsPath && (await adapter.exists(listsPath))) {
     const { lists } = JSON.parse(await adapter.read(listsPath));
@@ -207,14 +218,19 @@ async function captureExportSnapshot(view, options = {}) {
   const caches = {};
   const texts = {};
   for (const file of files) {
-    if (String(file.extension).toLowerCase() !== 'md') continue;
-    const cache = noteCache(metadataCache.getFileCache(file));
-    if (cache) caches[file.path] = cache;
-    if (options.includeContents !== false) {
+    const ext = String(file.extension || '').toLowerCase();
+    if (ext === 'md') {
+      const cache = noteCache(metadataCache.getFileCache(file));
+      if (cache) caches[file.path] = cache;
+    }
+    if (
+      options.includeContents !== false &&
+      (ext === 'md' || isCodeLinkCandidatePath(file.path, file.stat?.size))
+    ) {
       try {
         texts[file.path] = await vault.cachedRead(file);
       } catch {
-        // An unreadable note opens empty on the page.
+        // An unreadable file opens empty on the page.
       }
     }
   }
@@ -231,7 +247,7 @@ async function captureExportSnapshot(view, options = {}) {
     },
     vaultName: vault.getName(),
     configDir: vault.configDir,
-    pluginData: liveLayout,
+    pluginData,
     pluginFiles,
     files: files.map((file) => ({
       path: file.path,

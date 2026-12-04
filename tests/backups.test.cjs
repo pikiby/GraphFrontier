@@ -162,6 +162,27 @@ test('backup payloads omit Settings tab and restore preserves the current UI pre
       false
     );
 });
+
+test('backup payloads store layout_order globally and restore preserves custom layout order', async (t) => {
+  const f = await setup(t);
+  f.plugin.setLayoutOrder(['other.json', 'data.json']);
+  await f.manager.write();
+  const raw = f.contents.get(f.manager.path),
+    bundle = JSON.parse(raw);
+  assert.deepEqual(bundle.data.view_state.layout_order, ['other.json', 'data.json']);
+  for (const layout of bundle.layouts) {
+    assert.equal('layout_order' in layout.data.view_state, false);
+  }
+  f.plugin.setLayoutOrder(['data.json', 'other.json']);
+  await f.manager.restore(raw);
+  assert.deepEqual(f.plugin.getLayoutOrder(), ['other.json', 'data.json']);
+  for (const layout of bundle.layouts) {
+    assert.equal(
+      'layout_order' in JSON.parse(f.files.get(f.layoutPath(layout.name))).view_state,
+      false
+    );
+  }
+});
 test('partial restore failure rolls working files back and protects backup', async (t) => {
   const f = await setup(t);
   await f.manager.write();

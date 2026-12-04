@@ -132,9 +132,7 @@ class LocalGraphFrontierView extends GraphFrontierView {
     this.localSaved = local.saved ? this.plugin.normalizeData(clone(local.saved)) : null;
     const active = this.app.workspace.getActiveFile?.();
     this.localPath =
-      active && String(active.extension || '').toLowerCase() === 'md'
-        ? active.path
-        : local.path || this.localPath;
+      active && typeof active.extension === 'string' ? active.path : local.path || this.localPath;
     this.searchMode = this.plugin.data.settings.search_mode === 'filter' ? 'filter' : 'find';
     this.restoreLayoutViewState();
     if (this.isOpen) {
@@ -146,8 +144,7 @@ class LocalGraphFrontierView extends GraphFrontierView {
   async onOpen() {
     this.plugin._localDisposed = false;
     const active = this.app.workspace.getActiveFile?.();
-    if (active && String(active.extension || '').toLowerCase() === 'md')
-      this.localPath = active.path;
+    if (active && typeof active.extension === 'string') this.localPath = active.path;
     await super.onOpen();
   }
 
@@ -157,12 +154,7 @@ class LocalGraphFrontierView extends GraphFrontierView {
   }
 
   followFile(file) {
-    if (
-      !file ||
-      String(file.extension || '').toLowerCase() !== 'md' ||
-      file.path === this.localPath
-    )
-      return;
+    if (!file || typeof file.extension !== 'string' || file.path === this.localPath) return;
     if (this.isOpen) this.captureGraphPositions(this.plugin.data);
     this.localPath = file.path;
     this.searchSelectedNodeId = null;

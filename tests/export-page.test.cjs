@@ -253,10 +253,17 @@ test('a page with Layouts but without Saves only switches layouts', (t) => {
   new LayoutList(view, container).renderRows(['one.json', 'two.json']);
   assert.equal(container.children.length, 2, 'no New layout row');
   assert.ok(container.children.every((row) => !row.children.some((el) => el.tag === 'button')));
+  assert.ok(
+    container.children.every(
+      (row) => row.draggable === false && row.children[0].attributes['data-inactive'] === 'true'
+    )
+  );
   plugin.exportPage = { settings: true, layouts: true, saves: true };
   const editable = element();
   new LayoutList(view, editable).renderRows(['one.json']);
   assert.equal(editable.children.length, 2, 'New layout row with Saves');
+  assert.equal(editable.children[0].draggable, true);
+  assert.equal(editable.children[0].children[0].attributes['data-inactive'], 'false');
 });
 
 test('a page without physics keeps the layout still; without settings it shows no menu', (t) => {

@@ -5,6 +5,7 @@ function buildNodeContextMenu(view, node, clientX, clientY, options = {}) {
   const { app, plugin } = view;
   const menu = options.menu || new Menu(app);
   const snapshot = options.snapshot || view.captureNodeActionTargets(node);
+  const nodeAnchor = { nodeId: node.id, x: node.x, y: node.y };
   const only = !!options.singleOnly;
   const singleSnapshot = { ...snapshot, ids: [node.id] };
   const listSnapshot = only ? singleSnapshot : snapshot;
@@ -56,7 +57,7 @@ function buildNodeContextMenu(view, node, clientX, clientY, options = {}) {
     });
   };
   if (!only && snapshot.ids.length > 1) {
-    view.addCombineSubgraphItem(menu, snapshot);
+    view.addCombineSubgraphItem(menu, snapshot, 'Combine into subgraph', nodeAnchor);
     view.addRemoveFromSubgraphItem(menu, snapshot);
     view.addSelectionActionsToMenu(menu, snapshot, clientX, clientY);
     addToList();
@@ -283,6 +284,7 @@ function buildNodeContextMenu(view, node, clientX, clientY, options = {}) {
     },
     hasLinked
   );
+  view.addOrbitDistanceSliderToMenu?.(menu, node.id);
   add(
     menu,
     'Unpin node',
@@ -312,7 +314,8 @@ function buildNodeContextMenu(view, node, clientX, clientY, options = {}) {
     view.addCombineSubgraphItem(
       menu,
       { ...singleSnapshot, ids: [node.id, ...linkedIds] },
-      'Combine linked'
+      'Combine linked',
+      nodeAnchor
     );
   if (!only) view.addRemoveFromSubgraphItem(menu, singleSnapshot);
   add(menu, 'Link to node...', 'link', () => view.startLinkingFromNode(node.id), !only);
@@ -360,7 +363,7 @@ function buildNodeContextMenu(view, node, clientX, clientY, options = {}) {
       'Open local GraphFrontier',
       'orbit',
       () => (view.owner || view.plugin).openLocalGraphFrontierView(file),
-      isFile && file.extension.toLowerCase() === 'md'
+      isFile
     );
   });
   const canDelete = isFile && typeof app.fileManager?.promptForDeletion === 'function';

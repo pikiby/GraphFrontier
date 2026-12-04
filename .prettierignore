@@ -8,3 +8,4 @@ packages/*/*.vsix
 /.pcw/
 /skills/
 /.playwright-mcp/
+/docs/demo/index.html

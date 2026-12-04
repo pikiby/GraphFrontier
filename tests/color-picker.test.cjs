@@ -222,9 +222,9 @@ function attachmentPopoverFixture() {
       el.addEventListener(name, handler);
     },
     plugin: {
-      data: { settings: { excluded_attachment_extensions: [] } },
+      data: { settings: { file_types: { mode: 'except', extensions: [] } } },
       schedulePersist() {},
-      getAttachmentExtensionInventory() {
+      getFileExtensionInventory() {
         enumerations++;
         return inventory;
       },
@@ -234,7 +234,7 @@ function attachmentPopoverFixture() {
       refreshes++;
     },
   });
-  GraphFrontierView.prototype.buildAttachmentFileTypesControl.call(view, parent);
+  GraphFrontierView.prototype.buildFileTypesControl.call(view, parent);
   const header = parent.children[0];
   const row = parent.children[1];
   const wrap = row.children[0];
@@ -275,7 +275,7 @@ function attachmentPopoverFixture() {
 test('attachment types reuse the shared full-width search and keep selection open', () => {
   const f = attachmentPopoverFixture();
   assert.equal(f.header.cls, 'graphfrontier-file-types-header');
-  assert.equal(f.header.children[0].text, 'Filter by file type');
+  assert.equal(f.header.children[0].text, 'File types');
   assert.equal(f.row.cls, 'graphfrontier-find-row');
   assert.equal(f.row.children.length, 1, 'label sits above the input row');
   assert.match(f.wrap.cls, /graphfrontier-search-input-wrap graphfrontier-input-anchor/);
@@ -292,8 +292,10 @@ test('attachment types reuse the shared full-width search and keep selection ope
   const item = popup.children[1].children[0];
   assert.equal(item.className, 'graphfrontier-input-menu-item');
   assert.equal(item.children[1].className, 'graphfrontier-input-menu-main');
-  assert.equal(item.children[2].className, 'graphfrontier-input-menu-count');
-  assert.equal(item.children[2].textContent, '8');
+  assert.equal(item.children[2].className, 'graphfrontier-input-menu-only');
+  assert.equal(item.children[2].textContent, 'Only');
+  assert.equal(item.children[3].className, 'graphfrontier-input-menu-count');
+  assert.equal(item.children[3].textContent, '8');
   assert.equal(popup.style.width, '250px');
   assert.equal(popup.style.left, '1662px');
   assert.equal(popup.style.top, '548px');
@@ -301,52 +303,67 @@ test('attachment types reuse the shared full-width search and keep selection ope
   const checkbox = item.children[0];
   checkbox.checked = false;
   checkbox.fire('change');
-  assert.deepEqual(f.view.plugin.data.settings.excluded_attachment_extensions, ['png']);
+  assert.deepEqual(f.view.plugin.data.settings.file_types, { mode: 'except', extensions: ['png'] });
   assert.equal(checkbox.checked, false);
   assert.equal(f.refreshes, 1);
-  assert.equal(f.trigger.value, '.pdf, No extension');
+  assert.equal(f.trigger.value, '', 'summary does not overwrite input while menu stays open');
   assert.equal(popup.isConnected, true);
   assert.equal(popup.children[1].children[0].children[0], checkbox, 'keep menu DOM intact');
   assert.equal(f.trigger.attributes['aria-expanded'], 'true');
   assert.equal(f.trigger.focused, undefined, 'no graph or trigger autofocus on construction/open');
   f.trigger.fire('beforeinput', { inputType: 'insertText', data: 'p', preventDefault() {} });
-  assert.equal(f.trigger.value, '', 'next typing replaces the summary cleanly');
   f.trigger.value += 'p';
   f.trigger.fire('input');
+  assert.equal(f.trigger.value, 'p');
   assert.equal(f.view.inputSuggestMenu.selectableEntries.length, 4);
-  assert.deepEqual(f.view.plugin.data.settings.excluded_attachment_extensions, ['png']);
+  assert.deepEqual(f.view.plugin.data.settings.file_types, { mode: 'except', extensions: ['png'] });
 });
 
-test('attachment search narrows All/None inventory, clear preserves selections, reopening refreshes counts', () => {
+test('attachment search swaps to Only matching/Clear all, clear restores All/None, reopening refreshes counts', () => {
   const f = attachmentPopoverFixture();
-  f.view.plugin.data.settings.excluded_attachment_extensions = ['absent'];
+  f.view.plugin.data.settings.file_types = { mode: 'except', extensions: ['absent'] };
   f.open();
   const search = f.trigger;
   search.value = '.PnG';
   search.fire('input');
   assert.equal(f.view.inputSuggestMenu.selectableEntries.length, 3);
-  f.select('none');
-  assert.deepEqual(f.view.plugin.data.settings.excluded_attachment_extensions, ['absent', 'png']);
-  f.select('all');
-  assert.deepEqual(f.view.plugin.data.settings.excluded_attachment_extensions, ['absent']);
-  f.select('none');
+  assert.deepEqual(
+    f.view.inputSuggestMenu.selectableEntries.slice(-2).map((entry) => entry.suggestion.value),
+    ['only-matching', 'clear-all']
+  );
+  f.select('clear-all');
+  assert.deepEqual(f.view.plugin.data.settings.file_types, {
+    mode: 'only',
+    extensions: [],
+  });
+  assert.equal(search.value, '.PnG', 'query remains in search box after Clear all');
+  f.select('only-matching');
+  assert.deepEqual(f.view.plugin.data.settings.file_types, {
+    mode: 'only',
+    extensions: ['png'],
+  });
+  assert.equal(search.value, '.PnG', 'query remains in search box after Only matching');
   f.clear.fire('click', { preventDefault() {}, stopPropagation() {} });
   assert.equal(search.value, '');
-  assert.deepEqual(f.view.plugin.data.settings.excluded_attachment_extensions, ['absent', 'png']);
+  assert.deepEqual(f.view.plugin.data.settings.file_types, {
+    mode: 'only',
+    extensions: ['png'],
+  });
   f.select('none');
-  assert.deepEqual(f.view.plugin.data.settings.excluded_attachment_extensions, [
-    'absent',
-    'png',
-    'pdf',
-    '',
-  ]);
+  assert.deepEqual(f.view.plugin.data.settings.file_types, {
+    mode: 'only',
+    extensions: [],
+  });
   f.select('all');
-  assert.deepEqual(f.view.plugin.data.settings.excluded_attachment_extensions, ['absent']);
+  assert.deepEqual(f.view.plugin.data.settings.file_types, {
+    mode: 'except',
+    extensions: [],
+  });
   f.doc.fire('mousedown', { target: f.doc.body });
   f.setInventory([['webp', 12]]);
   const reopened = f.open();
   assert.equal(reopened.children[1].children[0].children[1].textContent, '.webp');
-  assert.equal(reopened.children[1].children[0].children[2].textContent, '12');
+  assert.equal(reopened.children[1].children[0].children[3].textContent, '12');
   assert.equal(f.enumerations, 3);
 });
 
@@ -406,7 +423,7 @@ test('attachment lifecycle and compact dimensions use opt-in shared styles', () 
   );
   assert.match(
     source,
-    /const detailsEl = otherGroup\.createDiv\(\{ cls: 'graphfrontier-other-files-details' \}\);[\s\S]*?this\.buildAttachmentFileTypesControl\(detailsEl\);/
+    /const filesSubSection = this\.createSidePanelSection\(parentEl,[\s\S]*?const filesGroup = this\.createSidePanelGroup\(filesSubSection\);[\s\S]*?this\.addSideToggle\(filesGroup[\s\S]*?this\.buildFileTypesControl\(filesGroup\);/
   );
   assert.doesNotMatch(source, /graphfrontier-attachment-types-hint/);
   assert.match(css, /\.graphfrontier-input-menu\s*\{[^}]*overflow-y: auto;/);
@@ -429,27 +446,41 @@ test('attachment lifecycle and compact dimensions use opt-in shared styles', () 
     /\.graphfrontier-input-menu-list\s*\{[^}]*min-height: 0;[^}]*overflow-y: auto;/
   );
   assert.match(css, /\.graphfrontier-input-menu-controls\s*\{[^}]*flex: 0 0 auto;/);
+  const onlyBtnCss = css.match(
+    /\.graphfrontier-input-menu\s+button\.graphfrontier-input-menu-only\s*\{([^}]*)\}/
+  )[1];
+  assert.match(onlyBtnCss, /width: 46px;/);
+  assert.match(onlyBtnCss, /height: 22px;/);
+  assert.doesNotMatch(
+    css,
+    /\.graphfrontier-input-menu-check-item\.is-active[^{]*\.graphfrontier-input-menu-only/
+  );
+  assert.doesNotMatch(
+    css,
+    /\.graphfrontier-input-menu-only\s*\+\s*\.graphfrontier-input-menu-count/
+  );
 });
 
-test('file type input clears summary on deletion without blocking free text editing', () => {
+test('file type input keeps typed query while open, updates summary on close, and keeps free text editing', () => {
   const f = attachmentPopoverFixture();
   f.open();
   const checkbox = f.doc.body.children.at(-1).children[1].children[0].children[0];
   checkbox.checked = false;
   checkbox.fire('change');
-  assert.equal(f.trigger.value, '.pdf, No extension');
-  let prevented = false;
-  f.trigger.fire('beforeinput', {
-    inputType: 'deleteContentBackward',
-    preventDefault() {
-      prevented = true;
-    },
-  });
-  assert.equal(prevented, true, 'first deletion clears summary rather than eating query');
   assert.equal(f.trigger.value, '');
-  let editPrevented = false;
+  f.trigger.value = 'p';
+  f.trigger.fire('input');
+  const pdfCheckbox = f.doc.body.children.at(-1).children[1].children[1].children[0];
+  pdfCheckbox.checked = false;
+  pdfCheckbox.fire('change');
+  assert.equal(f.trigger.value, 'p', 'summary does not replace query while dropdown stays open');
+  f.trigger.fire('keydown', { key: 'Escape', preventDefault() {}, stopPropagation() {} });
+  assert.equal(f.trigger.value, 'No extension');
+  f.open();
   f.trigger.value = 'png';
+  f.trigger.fire('input');
   f.trigger.setSelectionRange(3, 3);
+  let editPrevented = false;
   f.trigger.fire('beforeinput', {
     inputType: 'deleteContentBackward',
     preventDefault() {
@@ -550,7 +581,7 @@ test('attachment keyboard selection stays open and Escape shows selected summary
   assert.equal(reopened.isConnected, true);
   assert.equal(reopened.children[1].children[0].children[1].textContent, '.pdf');
   assert.equal(f.doc.activeElement, f.trigger);
-  assert.deepEqual(f.view.plugin.data.settings.excluded_attachment_extensions, ['png']);
+  assert.deepEqual(f.view.plugin.data.settings.file_types, { mode: 'except', extensions: ['png'] });
   f.view.closeInputSuggestMenu();
 });
 
@@ -576,10 +607,10 @@ test('No extension maps to the empty exclusion for mouse and keyboard without cl
   f.open();
   const menu = f.view.inputSuggestMenu;
   f.select('__no_extension__');
-  assert.deepEqual(f.view.plugin.data.settings.excluded_attachment_extensions, ['']);
+  assert.deepEqual(f.view.plugin.data.settings.file_types, { mode: 'except', extensions: [''] });
   menu.activeIndex = 2;
   assert.equal(f.view.selectInputSuggestActive(), true);
-  assert.deepEqual(f.view.plugin.data.settings.excluded_attachment_extensions, []);
+  assert.deepEqual(f.view.plugin.data.settings.file_types, { mode: 'except', extensions: [] });
   assert.equal(menu.selectableEntries[2].checkbox.checked, true);
   assert.equal(f.view.inputSuggestMenu, menu);
 });
@@ -616,7 +647,7 @@ test('actual Find and group callers retain shared single mouse and keyboard sele
 
 test('empty attachment inventory bulk actions preserve absent exclusions and new types start included', () => {
   const f = attachmentPopoverFixture();
-  f.view.plugin.data.settings.excluded_attachment_extensions = ['png'];
+  f.view.plugin.data.settings.file_types = { mode: 'except', extensions: ['png'] };
   f.setInventory([]);
   f.open();
   assert.equal(
@@ -625,7 +656,7 @@ test('empty attachment inventory bulk actions preserve absent exclusions and new
   );
   f.select('none');
   f.select('all');
-  assert.deepEqual(f.view.plugin.data.settings.excluded_attachment_extensions, ['png']);
+  assert.deepEqual(f.view.plugin.data.settings.file_types, { mode: 'except', extensions: ['png'] });
   f.view.closeInputSuggestMenu();
   f.setInventory([
     ['png', 1],
@@ -769,4 +800,44 @@ test('groups section shows a Hide/Exclude toggle in place of its title', (t) => 
   assert.equal(states['is-on'], false);
   view.groupHideModeSwitch.toggle.fire('click');
   assert.equal(plugin.getSettings().group_hide_mode, 'exclude');
+});
+
+test('Only button, Alt-click, Only matching, and Clear all manage exact selection without hiding background formats', () => {
+  const f = attachmentPopoverFixture();
+  f.view.plugin.data.settings.file_types = { mode: 'only', extensions: ['png', 'pdf', 'absent'] };
+  const popup = f.open();
+  const rowPdf = popup.children[1].children[1];
+  const onlyBtn = rowPdf.children[2];
+  assert.equal(onlyBtn.className, 'graphfrontier-input-menu-only');
+  assert.equal(onlyBtn.textContent, 'Only');
+  onlyBtn.fire('click', { preventDefault() {}, stopPropagation() {} });
+  assert.deepEqual(f.view.plugin.data.settings.file_types, { mode: 'only', extensions: ['pdf'] });
+
+  const rowPng = popup.children[1].children[0];
+  rowPng.fire('click', { altKey: true, preventDefault() {}, stopPropagation() {} });
+  assert.deepEqual(f.view.plugin.data.settings.file_types, { mode: 'only', extensions: ['png'] });
+
+  const checkboxNoExt = popup.children[1].children[2].children[0];
+  checkboxNoExt.fire('click', { altKey: true, preventDefault() {}, stopPropagation() {} });
+  assert.deepEqual(f.view.plugin.data.settings.file_types, { mode: 'only', extensions: [''] });
+
+  f.trigger.value = 'p';
+  f.trigger.fire('input');
+  f.select('only-matching');
+  assert.deepEqual(f.view.plugin.data.settings.file_types, {
+    mode: 'only',
+    extensions: ['png', 'pdf'],
+  });
+  assert.equal(f.trigger.value, 'p');
+
+  f.select('clear-all');
+  assert.deepEqual(f.view.plugin.data.settings.file_types, { mode: 'only', extensions: [] });
+
+  f.trigger.value = 'zzzz';
+  f.trigger.fire('input');
+  const controls = f.view.inputSuggestMenu.menuEl.children[0].children;
+  assert.equal(controls[0].children[0].textContent, 'Only matching');
+  assert.equal(controls[0].disabled, true);
+  assert.equal(controls[1].children[0].textContent, 'Clear all');
+  assert.equal(controls[1].disabled, undefined);
 });

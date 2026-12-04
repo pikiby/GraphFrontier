@@ -767,7 +767,7 @@ async function boot() {
   }
   view.openLocalGraphForNode = async (nodeId) => {
     const abstractFile = app.vault.getAbstractFileByPath(nodeId);
-    if (!abstractFile || String(abstractFile.extension || '').toLowerCase() !== 'md') return;
+    if (!abstractFile || typeof abstractFile.extension !== 'string') return;
     await bridge.rpc('open-local-graph-panel', { path: abstractFile.path });
   };
   leaf.view = view;

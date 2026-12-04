@@ -15,6 +15,28 @@ function xmlEscape(text) {
     .replace(/"/g, '&quot;');
 }
 
+function sanitizeReadmeForMarketplace(markdownText, repoUrl) {
+  let out = String(markdownText || '');
+  out = out.replace(
+    /<p\b[^>]*>\s*(?:<a\b[^>]*>\s*)?<img\b[^>]*\bsrc=["'][^"']*\.svg(?:[?#][^"']*)?["'][^>]*>(?:\s*<\/a>)?\s*<\/p>\s*/gi,
+    ''
+  );
+  out = out.replace(/<img\b[^>]*\bsrc=["'][^"']*\.svg(?:[?#][^"']*)?["'][^>]*\/?>/gi, '');
+  out = out.replace(/\[!\[[^\]]*\]\([^)]*\.svg(?:[?#][^)]*)?\)\]\([^)]*\)/gi, '');
+  out = out.replace(/!\[[^\]]*\]\([^)]*\.svg(?:[?#][^)]*)?\)/gi, '');
+  if (repoUrl) {
+    const cleanBase = repoUrl.replace(/\/+$/u, '');
+    out = out.replace(
+      /\]\(((?:\.\.?\/)*(?:docs|media|LICENSE|TRADEMARKS\.md|CHANGELOG\.md)[^)]*)\)/gi,
+      (_, rel) => {
+        const cleaned = rel.replace(/^(?:\.\.\/)+/u, '').replace(/^\.\//u, '');
+        return `](${cleanBase}/blob/main/${cleaned})`;
+      }
+    );
+  }
+  return out.replace(/\n{3,}/gu, '\n\n').trimEnd() + '\n';
+}
+
 const CRC_TABLE = (() => {
   const table = new Uint32Array(256);
   for (let n = 0; n < 256; n++) {
@@ -209,9 +231,16 @@ for (const { src, dest } of filesToInclude) {
     throw new Error(`Missing required package file: ${full}`);
   }
   const stat = fs.statSync(full);
+  const data =
+    src === 'README.md'
+      ? Buffer.from(
+          sanitizeReadmeForMarketplace(fs.readFileSync(full, 'utf8'), cleanRepoUrl),
+          'utf8'
+        )
+      : fs.readFileSync(full);
   entries.push({
     name: `extension/${dest}`,
-    data: fs.readFileSync(full),
+    data,
     mtime: stat.mtime,
   });
 }

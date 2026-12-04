@@ -70,11 +70,19 @@ const NODE_SHAPE_VALUES = NODE_VISUAL_SETTINGS.find((spec) => spec.key === 'node
 import {
   DEFAULT_DATA,
   SETTINGS_TABS,
-  LEGACY_SETTINGS_TABS,
-  normalizeAttachmentExtensions,
+  OTHER_FILE_EXTENSION_KEY,
+  formatExtensionLabel,
+  normalizeExtensionList,
+  normalizeFileTypesRule,
+  normalizeSelfLinksRule,
+  normalizeLinkGroups,
+  isExtensionAllowedByRule,
   GRAPHFRONTIER_VIEW_TYPE,
   NODE_MULTIPLIER_MIN,
   NODE_MULTIPLIER_MAX,
+  ORBIT_DISTANCE_MIN,
+  ORBIT_DISTANCE_MAX,
+  DEFAULT_ORBIT_DISTANCE,
   ZOOM_STEP_FACTOR,
   MIN_ZOOM,
   MAX_ZOOM,
@@ -93,9 +101,9 @@ import {
   recomputeOrbitRadii as recomputeOrbitRadiiPhysics,
   stepCameraSmoothing as stepCameraSmoothingPhysics,
   stepSimulation as stepSimulationPhysics,
+  stepDisplayMask as stepDisplayMaskPhysics,
   stepLayoutAutosave as stepLayoutAutosavePhysics,
   getLayoutAutosaveDelay,
-  getPhysicsParameters,
 } from './physics.js';
 
 import {
@@ -113,6 +121,19 @@ import {
   drawEdges as drawEdgesRender,
   drawNodes as drawNodesRender,
 } from './render.js';
+
+const GOLDEN_ANGLE = 2.399963229728653;
+const MIN_ORPHAN_RING_RADIUS = 220;
+const MIN_ORPHAN_RING_MARGIN = 140;
+const MAX_ORPHAN_RING_LINKED_RADIUS = 20000;
+const ORPHAN_RING_AREA_PER_NODE = 2304;
+
+function medianOfSorted(sorted) {
+  const n = sorted.length;
+  if (n === 0) return 0;
+  const mid = n >> 1;
+  return n % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) * 0.5;
+}
 
 // Every swatch that shows a node color takes that node's shape; a circle keeps it round.
 function applySwatchShape(el, value) {
@@ -256,7 +277,6 @@ class GraphFrontierView extends ItemView {
     this.floatingEditorCleanup = null;
     this.floatingEditorSync = null;
     this.linkSourceNodeId = null;
-    this.layoutKickAtMs = Date.now();
     this.layoutStillFrames = 0;
     this.layoutAutosaveDirty = false;
     this.layoutEditVersion = 0;
@@ -748,9 +768,6 @@ class GraphFrontierView extends ItemView {
     this.sideControls.set('node_color', { type: 'color', input: colorInput });
     this.registerDomEvent(colorInput, 'input', () => {
       this.plugin.data.settings.node_color = colorInput.value;
-      const attachmentColor = this.sideControls.get('attachment_node_color');
-      if (attachmentColor && this.plugin.data.settings.attachment_node_color == null)
-        attachmentColor.input.value = colorInput.value;
       this.plugin.persistNodeVisualSettings();
     });
     this.addSideSlider(nodeGroup, 'Node size', 'node_size_scale', 0.1, 2, 0.005, 'render', {
@@ -854,9 +871,6 @@ class GraphFrontierView extends ItemView {
     this.addSideSlider(physicsSection, 'Link distance', 'link_distance', 1, 50, 1, 'render', {
       hint: 'Target distance for all graph links',
     });
-    this.addSideSlider(physicsSection, 'Orbit distance', 'orbit_distance', 1, 100, 1, 'render', {
-      hint: 'Desired spacing between nodes pinned to same orbit',
-    });
     this.addSideSlider(physicsSection, 'Repel strength', 'repel_strength', 3, 200, 1, 'render', {
       hint: 'Repulsion force between nodes',
     });
@@ -865,9 +879,6 @@ class GraphFrontierView extends ItemView {
     });
     this.addSideSlider(physicsSection, 'Center strength', 'center_strength', 1, 100, 1, 'render', {
       hint: 'How strongly free nodes are attracted to layout center',
-    });
-    this.addSideSlider(physicsSection, 'Damping', 'damping', 0.01, 0.9, 0.01, 'render', {
-      hint: 'Speed damping per frame; higher means faster stop',
     });
     this.addSideSlider(
       physicsSection,
@@ -975,70 +986,104 @@ class GraphFrontierView extends ItemView {
     this.sidePanelEl.scrollTop = scrollTop;
   }
 
-  // File filters: general visibility toggles and collapsible Other files subsection.
+  // Unified file & cross-link controls: all formats (including .md) share one pipeline.
   buildFileFilterControls(parentEl) {
-    const notesGroup = this.createSidePanelGroup(parentEl);
-    this.addSideToggle(notesGroup, 'Show orphans', 'hide_orphans', 'data', {
-      inverted: true,
-      hint: 'Show Markdown notes without links (orphans)',
+    const filesSubSection = this.createSidePanelSection(parentEl, {
+      id: 'files',
+      title: 'Files',
+      openByDefault: true,
     });
-    this.addSideToggle(notesGroup, 'Existing files only', 'existing_files_only', 'data', {
+    filesSubSection.addClass('graphfrontier-subgroup-section');
+    const filesGroup = this.createSidePanelGroup(filesSubSection);
+    this.addSideToggle(filesGroup, 'Show orphans', 'hide_orphans', 'data', {
+      inverted: true,
+      hint: 'Show files without active links',
+      onChange: () => this.syncSidePanelControls(),
+    });
+    this.orphanRepelControlsEl = filesGroup.createDiv();
+    this.addSideToggle(
+      this.orphanRepelControlsEl,
+      'Keep orphans outside',
+      'orphan_contour',
+      'render',
+      {
+        hint: 'Enclose linked nodes in a smooth ellipse so orphans stay outside the main graph',
+        onChange: () => this.kickLayoutSearch(),
+      }
+    );
+    this.addSideSlider(
+      this.orphanRepelControlsEl,
+      'Push orphans',
+      'orphan_push',
+      0,
+      20,
+      0.1,
+      'render',
+      {
+        hint: 'How strongly linked nodes or their outer contour push orphan nodes away',
+      }
+    );
+    this.addSideSlider(
+      this.orphanRepelControlsEl,
+      'Orphan pushback',
+      'orphan_pushback',
+      0,
+      1,
+      0.001,
+      'render',
+      {
+        hint: 'How strongly orphan nodes push back on linked nodes',
+      }
+    );
+    this.syncOrphanRepelControlsVisibility();
+    this.addSideToggle(filesGroup, 'Existing files only', 'existing_files_only', 'data', {
       hint: 'Show only files that currently exist in vault',
     });
-    this.addSideToggle(notesGroup, 'Show only groups', 'show_only_groups', 'render', {
+    this.addSideToggle(filesGroup, 'Show only groups', 'show_only_groups', 'render', {
       hint: 'Hide files that match no group; has no effect while there are no groups',
       onChange: () => this.plugin.markQueryRulesDirty(),
     });
-
-    const otherFilesSection = this.createSidePanelSection(parentEl, {
-      id: 'other-files',
-      title: 'Other files',
-      openByDefault: true,
+    const fileTypeControl = this.buildFileTypesControl(filesGroup);
+    const selfLinksControl = this.buildSelfLinksControl(filesGroup);
+    const statusHost = selfLinksControl?.headerRow || filesSubSection;
+    const statusEl = statusHost.createEl('span', {
+      cls: 'graphfrontier-code-links-status',
+      attr: { 'aria-live': 'polite' },
     });
-    otherFilesSection.addClass('graphfrontier-subgroup-section');
-    const otherGroup = this.createSidePanelGroup(otherFilesSection);
-
-    this.addSideToggle(otherGroup, 'Show other files', 'hide_attachments', 'data', {
-      inverted: true,
-      hint: 'Show non-Markdown project files: code, configs, data, media',
-      onChange: () => this.syncOtherFilesDetails?.(),
+    statusEl.hidden = true;
+    statusEl.createEl('span', {
+      cls: 'graphfrontier-inline-spinner',
+      attr: { 'aria-hidden': 'true' },
     });
-    this.addSideToggle(otherGroup, 'Include unlinked', 'include_unlinked_attachments', 'data', {
-      hint: 'Show non-Markdown files even when no note links to them',
-      onChange: (value) => {
-        if (value && this.plugin.data.settings.hide_attachments) {
-          this.plugin.data.settings.hide_attachments = false;
-          this.sideControls.get('hide_attachments')?.updateButton(true);
-        }
-        this.syncOtherFilesDetails?.();
-      },
-    });
-
-    const detailsEl = otherGroup.createDiv({ cls: 'graphfrontier-other-files-details' });
-    this.syncOtherFilesDetails = () => {
-      detailsEl.toggleClass('is-muted', !!this.plugin.getSettings().hide_attachments);
+    const progressEl = statusEl.createEl('span', { cls: 'graphfrontier-code-links-progress' });
+    this.syncCodeLinkStatus = () => {
+      const prog = this.plugin.codeLinksProgress;
+      if (prog?.active) {
+        statusEl.hidden = false;
+        progressEl.setText(prog.phase === 'reading' ? `${prog.done}/${prog.total}` : '…');
+      } else {
+        statusEl.hidden = true;
+        progressEl.setText('');
+      }
     };
 
-    const colorRow = detailsEl.createDiv({ cls: 'graphfrontier-sidepanel-row' });
-    colorRow.createSpan({ text: 'Other files color', cls: 'graphfrontier-sidepanel-label' });
-    const colorInput = colorRow.createEl('input', { type: 'color' });
-    colorInput.setAttribute('aria-label', 'Other files color');
-    colorInput.addClass('graphfrontier-group-color-input');
-    const inheritedColor = () =>
-      this.plugin.getSettings().attachment_node_color ?? this.plugin.getSettings().node_color;
-    colorInput.value = inheritedColor();
-    this.sideControls.set('attachment_node_color', {
-      type: 'color',
-      input: colorInput,
-      getValue: inheritedColor,
+    const crossLinksSection = this.createSidePanelSection(parentEl, {
+      id: 'cross-type-link-groups',
+      title: 'Cross-type link groups',
+      openByDefault: true,
     });
-    this.registerDomEvent(colorInput, 'input', () => {
-      this.plugin.data.settings.attachment_node_color = colorInput.value;
-      this.plugin.persistNodeVisualSettings();
-    });
+    crossLinksSection.addClass('graphfrontier-subgroup-section');
+    const crossLinksGroup = this.createSidePanelGroup(crossLinksSection);
+    const linkGroupsEditor = this.buildLinkGroupsControl(crossLinksGroup);
 
-    this.buildAttachmentFileTypesControl(detailsEl);
-    this.syncOtherFilesDetails();
+    this.syncCodeLinkControls = (refresh = true) => {
+      if (refresh) {
+        fileTypeControl?.refreshSummary?.();
+        selfLinksControl?.refresh?.();
+        linkGroupsEditor?.refreshAll?.();
+      }
+    };
+    this.syncCodeLinkStatus?.();
   }
 
   syncSettingsTabs() {
@@ -1052,15 +1097,14 @@ class GraphFrontierView extends ItemView {
   }
 
   selectSettingsTab(id, focus = false) {
-    const resolved = LEGACY_SETTINGS_TABS[id] || id;
-    if (!SETTINGS_TABS.includes(resolved)) return;
+    if (!SETTINGS_TABS.includes(id)) return;
     this.closeInputSuggestMenu();
-    const changed = this.plugin.getSettingsTab() !== resolved;
-    this.plugin.data.view_state.settings_tab = resolved;
+    const changed = this.plugin.getSettingsTab() !== id;
+    this.plugin.data.view_state.settings_tab = id;
     for (const view of new Set([this, ...this.getScopeLeaves().map((leaf) => leaf.view)])) {
       if (view?.plugin === this.plugin) view.syncSettingsTabs?.();
     }
-    if (focus) this.settingsTabs?.get(resolved)?.button.focus();
+    if (focus) this.settingsTabs?.get(id)?.button.focus();
     if (changed) this.plugin.schedulePersist(250, { layout: false });
   }
 
@@ -1115,37 +1159,39 @@ class GraphFrontierView extends ItemView {
     return content;
   }
 
-  buildAttachmentFileTypesControl(parentEl) {
-    const headerRow = parentEl.createDiv({ cls: 'graphfrontier-file-types-header' });
-    headerRow.createEl('span', {
-      text: 'Filter by file type',
-      cls: 'graphfrontier-sidepanel-label',
-    });
-    const row = parentEl.createDiv({ cls: 'graphfrontier-find-row' });
-    const wrap = row.createDiv({
-      cls: 'graphfrontier-search-input-wrap graphfrontier-input-anchor graphfrontier-file-types-search',
-    });
-    const input = wrap.createEl('input', {
-      cls: 'graphfrontier-find-input',
-      type: 'text',
-      placeholder: 'Filter file types...',
-      attr: {
-        'aria-label': 'Filter by file type',
-        'aria-expanded': 'false',
-        'aria-haspopup': 'listbox',
-      },
-    });
+  buildMultiSelectFilterControl(parentEl, config) {
+    let headerRow = null;
+    if (!config.noHeader) {
+      headerRow = parentEl.createDiv({ cls: 'graphfrontier-file-types-header' });
+      headerRow.createEl('span', {
+        text: config.headerText,
+        cls: 'graphfrontier-sidepanel-label',
+      });
+    }
+    const row = config.editorRow
+      ? config.editorRow.row
+      : config.rowEl || parentEl.createDiv({ cls: 'graphfrontier-find-row' });
+    const wrap = config.editorRow
+      ? config.editorRow.inputWrap
+      : row.createDiv({
+          cls: 'graphfrontier-search-input-wrap graphfrontier-input-anchor graphfrontier-file-types-search',
+        });
+    const input = config.editorRow
+      ? config.editorRow.queryInput
+      : wrap.createEl('input', {
+          cls: 'graphfrontier-find-input',
+          type: 'text',
+        });
+    input.placeholder = config.placeholder || '';
+    input.setAttr('aria-label', config.ariaLabel || config.headerText || config.placeholder || '');
+    input.setAttr('aria-expanded', 'false');
+    input.setAttr('aria-haspopup', 'listbox');
     const clear = wrap.createEl('button', {
       cls: 'graphfrontier-search-inline-clear',
       text: 'x',
-      attr: { type: 'button', 'aria-label': 'Clear file type search' },
+      attr: { type: 'button', 'aria-label': config.clearLabel },
     });
-    const excluded = () =>
-      new Set(
-        normalizeAttachmentExtensions(this.plugin.data.settings.excluded_attachment_extensions)
-      );
-    const label = (extension) => (extension ? '.' + extension : 'No extension');
-    let inventory = this.plugin.getAttachmentExtensionInventory();
+    let inventory = config.getInventory();
     let query = '';
     let editing = false;
     let showingSummary = false;
@@ -1154,70 +1200,128 @@ class GraphFrontierView extends ItemView {
       clear.disabled = !editing || !query;
     };
     const showSummary = (closed = true) => {
-      if (closed) {
-        editing = false;
-        query = '';
+      const wasEditing = editing;
+      if (!closed) {
+        syncClear();
+        input.setAttr('aria-expanded', 'true');
+        return;
       }
+      editing = false;
+      query = '';
       showingSummary = true;
-      const exclusions = excluded();
-      const selected = inventory.filter(([extension]) => !exclusions.has(extension));
-      input.value =
-        selected.length === inventory.length
-          ? 'All file types'
-          : selected.length
-            ? selected
-                .slice(0, 3)
-                .map(([extension]) => label(extension))
-                .join(', ') + (selected.length > 3 ? ' +' + (selected.length - 3) : '')
-            : 'No file types';
-      input.setAttr('title', input.value);
-      input.setAttr('aria-expanded', closed ? 'false' : 'true');
+      const exclusions = config.getExcludedSet(inventory);
+      const selected = inventory.filter((entry) => !exclusions.has(entry.key));
+      const excludedEntries = inventory.filter((entry) => exclusions.has(entry.key));
+      let summaryText;
+      if (!config.explicitSummary && inventory.length && selected.length === inventory.length) {
+        summaryText = config.allText;
+      } else if (
+        !config.explicitSummary &&
+        inventory.length > 4 &&
+        selected.length > 3 &&
+        excludedEntries.length >= 1 &&
+        excludedEntries.length <= 2
+      ) {
+        summaryText = `All except ${excludedEntries.map((entry) => entry.title).join(', ')}`;
+      } else if (selected.length) {
+        summaryText =
+          selected
+            .slice(0, 3)
+            .map((entry) => entry.title)
+            .join(', ') + (selected.length > 3 ? ' +' + (selected.length - 3) : '');
+      } else {
+        summaryText = config.noneText;
+      }
+      input.value = summaryText;
+      input.setAttr('title', summaryText || config.placeholder || '');
+      input.setAttr('aria-expanded', 'false');
       syncClear();
+      config.onEditStateChange?.(false);
+      if (wasEditing) config.onAfterClose?.();
     };
     const open = () => {
       if (!editing) {
-        inventory = this.plugin.getAttachmentExtensionInventory();
+        inventory = config.getInventory();
         editing = true;
         showingSummary = false;
         input.value = query;
+        config.onEditStateChange?.(true);
       }
+      const applyOnlySelection = (selectedKeys) => {
+        if (typeof config.onSelectOnly === 'function') {
+          config.onSelectOnly(selectedKeys, inventory);
+        } else {
+          const keep = new Set(selectedKeys);
+          const next = new Set(inventory.map((entry) => entry.key).filter((key) => !keep.has(key)));
+          config.onUpdateExcluded(next, inventory);
+        }
+        showSummary(false);
+        this.plugin.schedulePersist();
+        this.applyRefreshMode('data');
+      };
       const search = query.trim().toLowerCase().replace(/^\./, '');
-      const matched = inventory.filter(([extension]) =>
-        (extension || label(extension)).toLowerCase().includes(search)
+      const matched = inventory.filter((entry) =>
+        (entry.searchText || entry.title).toLowerCase().includes(search)
       );
-      const items = matched.map(([extension, count]) => ({
-        title: label(extension),
-        value: extension || '__no_extension__',
-        kind: 'attachment-extension',
-        extension,
-        count,
-        isChecked: () => !excluded().has(extension),
+      const items = matched.map((entry) => ({
+        title: entry.title,
+        value: entry.value,
+        kind: config.optionKind,
+        filterKey: entry.key,
+        count: entry.count,
+        isChecked: () => !config.getExcludedSet(inventory).has(entry.key),
+        onOnly: () => applyOnlySelection([entry.key]),
       }));
-      items.push(
-        { title: 'All', value: 'all', kind: 'bulk' },
-        { title: 'None', value: 'none', kind: 'bulk' }
-      );
+      if (search) {
+        items.push(
+          {
+            title: 'Only matching',
+            value: 'only-matching',
+            kind: 'bulk',
+            selectable: matched.length > 0,
+          },
+          { title: 'Clear all', value: 'clear-all', kind: 'bulk', selectable: true }
+        );
+      } else {
+        items.push(
+          { title: 'All', value: 'all', kind: 'bulk' },
+          { title: 'None', value: 'none', kind: 'bulk' }
+        );
+      }
       this.showInputSuggestMenu(
         input,
         items,
         (value, item) => {
-          const next = excluded();
           if (item.kind === 'bulk') {
-            for (const [extension] of matched) {
-              if (value === 'all') next.delete(extension);
-              else next.add(extension);
+            if (value === 'only-matching') {
+              applyOnlySelection(matched.map((entry) => entry.key));
+              return;
             }
-          } else if (next.has(item.extension)) next.delete(item.extension);
-          else next.add(item.extension);
-          this.plugin.data.settings.excluded_attachment_extensions = [...next];
-          if (this.plugin.data.settings.hide_attachments) {
-            this.plugin.data.settings.hide_attachments = false;
-            this.plugin.data.settings.include_unlinked_attachments = true;
-            this.sideControls.get('hide_attachments')?.updateButton(true);
-            this.sideControls.get('include_unlinked_attachments')?.updateButton(true);
-            this.syncOtherFilesDetails?.();
+            if (value === 'clear-all') {
+              applyOnlySelection([]);
+              return;
+            }
+            const next = config.getExcludedSet(inventory);
+            for (const entry of matched) {
+              if (value === 'all') next.delete(entry.key);
+              else next.add(entry.key);
+            }
+            config.onUpdateExcluded(next, inventory);
+            showSummary(false);
+            this.plugin.schedulePersist();
+            this.applyRefreshMode('data');
+            return;
           }
-          // Keep the active query and existing option callbacks while showing the new selection.
+          const next = config.getExcludedSet(inventory);
+          const key =
+            item.filterKey !== undefined
+              ? item.filterKey
+              : value === '__no_extension__'
+                ? ''
+                : value;
+          if (next.has(key)) next.delete(key);
+          else next.add(key);
+          config.onUpdateExcluded(next, inventory);
           showSummary(false);
           this.plugin.schedulePersist();
           this.applyRefreshMode('data');
@@ -1227,7 +1331,7 @@ class GraphFrontierView extends ItemView {
           matchInputWidth: true,
           onClose: showSummary,
           clearButtonEl: clear,
-          title: matched.length ? '' : 'No matching file types',
+          title: matched.length ? '' : config.emptyTitle,
         }
       );
       input.setAttr('aria-expanded', 'true');
@@ -1289,6 +1393,475 @@ class GraphFrontierView extends ItemView {
       input.focus();
     });
     showSummary();
+    return {
+      headerRow,
+      row,
+      wrap,
+      refreshSummary: () => {
+        if (this.inputSuggestInputEl !== input) {
+          inventory = config.getInventory();
+          showSummary(true);
+        }
+      },
+    };
+  }
+
+  updateExtensionRuleFromSelection(currentRule, inventoryKeys, nextExcludedSet) {
+    const rule = normalizeFileTypesRule(currentRule, []);
+    if (rule.mode === 'except') {
+      const preservedHidden = rule.extensions.filter((ext) => !inventoryKeys.includes(ext));
+      const visibleHidden = inventoryKeys.filter((ext) => nextExcludedSet.has(ext));
+      if (
+        inventoryKeys.length > 0 &&
+        visibleHidden.length === inventoryKeys.length &&
+        preservedHidden.length === 0
+      ) {
+        return { mode: 'only', extensions: [] };
+      }
+      return { mode: 'except', extensions: [...preservedHidden, ...visibleHidden] };
+    }
+    const preservedAllowed = rule.extensions.filter((ext) => !inventoryKeys.includes(ext));
+    const visibleAllowed = inventoryKeys.filter((ext) => !nextExcludedSet.has(ext));
+    if (inventoryKeys.length > 0 && visibleAllowed.length === inventoryKeys.length) {
+      return { mode: 'except', extensions: [] };
+    }
+    return { mode: 'only', extensions: [...preservedAllowed, ...visibleAllowed] };
+  }
+
+  updateLinkGroupRuleFromSelection(currentRule, inventoryKeys, nextExcludedSet) {
+    const visibleAllowed = inventoryKeys.filter((ext) => !nextExcludedSet.has(ext));
+    if (inventoryKeys.length > 0 && visibleAllowed.length === 0) {
+      return { mode: 'only', extensions: [] };
+    }
+    if (inventoryKeys.length > 0 && visibleAllowed.length === inventoryKeys.length) {
+      return { mode: 'except', extensions: [] };
+    }
+    return this.updateExtensionRuleFromSelection(currentRule, inventoryKeys, nextExcludedSet);
+  }
+
+  buildFileTypesControl(parentEl, options = {}) {
+    const getInv = () => this.plugin.getFileExtensionInventory?.() || [];
+    const syncAfterFileTypesChange = (prevAllowed, nextRule, keys) => {
+      const newlyEnabled = keys.filter(
+        (ext) =>
+          ext !== OTHER_FILE_EXTENSION_KEY &&
+          !prevAllowed.has(ext) &&
+          isExtensionAllowedByRule(nextRule, ext)
+      );
+      if (newlyEnabled.length > 0) {
+        const selfRule = normalizeSelfLinksRule(this.plugin.data.settings.self_links, ['md']);
+        if (selfRule.mode === 'only') {
+          const merged = normalizeExtensionList([...selfRule.extensions, ...newlyEnabled]);
+          const linkableKeys = keys.filter((ext) => ext !== OTHER_FILE_EXTENSION_KEY);
+          const coverAll =
+            nextRule.mode === 'except' &&
+            nextRule.extensions.length === 0 &&
+            linkableKeys.length > 0 &&
+            linkableKeys.every((ext) => merged.includes(ext));
+          this.plugin.data.settings.self_links = coverAll
+            ? { mode: 'except', extensions: [], ...(selfRule.hidden ? { hidden: true } : {}) }
+            : { mode: 'only', extensions: merged, ...(selfRule.hidden ? { hidden: true } : {}) };
+        } else if (selfRule.mode === 'except') {
+          const nextExcluded = selfRule.extensions.filter((ext) => !newlyEnabled.includes(ext));
+          this.plugin.data.settings.self_links = {
+            mode: 'except',
+            extensions: nextExcluded,
+            ...(selfRule.hidden ? { hidden: true } : {}),
+          };
+        }
+      }
+
+      if (this.plugin.needsCodeLinkIndex?.()) {
+        void this.plugin.ensureCodeLinksReady?.();
+      }
+      this.syncCodeLinkControls?.(true);
+    };
+    return this.buildMultiSelectFilterControl(parentEl, {
+      noHeader: !!options.noHeader,
+      headerText: 'File types',
+      ariaLabel: 'File types',
+      placeholder: 'Filter file types...',
+      clearLabel: 'Clear file type search',
+      emptyTitle: 'No matching file types',
+      optionKind: 'file-extension',
+      allText: 'All file types',
+      noneText: 'No file types',
+      getInventory: () =>
+        getInv().map(([extension, count]) => ({
+          key: extension,
+          value: extension || '__no_extension__',
+          title: formatExtensionLabel(extension),
+          searchText:
+            extension === OTHER_FILE_EXTENSION_KEY
+              ? 'other __other__'
+              : extension || formatExtensionLabel(extension),
+          count,
+        })),
+      getExcludedSet: (inv = []) => {
+        const rule = normalizeFileTypesRule(this.plugin.data.settings.file_types, ['md']);
+        const keys = inv.map((entry) => entry.key);
+        return new Set(keys.filter((ext) => !isExtensionAllowedByRule(rule, ext)));
+      },
+      onUpdateExcluded: (next, inv = []) => {
+        const keys = inv.map((entry) => entry.key);
+        const prevRule = normalizeFileTypesRule(this.plugin.data.settings.file_types, ['md']);
+        const prevAllowed = new Set(keys.filter((ext) => isExtensionAllowedByRule(prevRule, ext)));
+        const nextRule = this.updateExtensionRuleFromSelection(prevRule, keys, next);
+        this.plugin.data.settings.file_types = nextRule;
+        syncAfterFileTypesChange(prevAllowed, nextRule, keys);
+      },
+      onSelectOnly: (selectedKeys, inv = []) => {
+        const keys = inv.map((entry) => entry.key);
+        const prevRule = normalizeFileTypesRule(this.plugin.data.settings.file_types, ['md']);
+        const prevAllowed = new Set(keys.filter((ext) => isExtensionAllowedByRule(prevRule, ext)));
+        const nextRule = { mode: 'only', extensions: normalizeExtensionList(selectedKeys) };
+        this.plugin.data.settings.file_types = nextRule;
+        syncAfterFileTypesChange(prevAllowed, nextRule, keys);
+      },
+    });
+  }
+
+  toggleLinkSourceVisibility(target, solo = false) {
+    const selfRule = normalizeSelfLinksRule(this.plugin.data.settings.self_links, ['md']);
+    const groupsCtrl = this.linkGroupsController;
+    const rows = groupsCtrl ? groupsCtrl.getCompleteRows() : [];
+
+    if (!solo) {
+      this.linkGroupSoloState = null;
+      if (target === 'self') {
+        this.plugin.data.settings.self_links = selfRule.hidden
+          ? { mode: selfRule.mode, extensions: [...selfRule.extensions] }
+          : { mode: selfRule.mode, extensions: [...selfRule.extensions], hidden: true };
+      } else if (target) {
+        target.hidden = !target.hidden;
+        groupsCtrl?.syncRows(false);
+      }
+    } else if (this.linkGroupSoloState?.target === target) {
+      const { selfHidden, hiddenByRow } = this.linkGroupSoloState;
+      this.plugin.data.settings.self_links = selfHidden
+        ? { mode: selfRule.mode, extensions: [...selfRule.extensions], hidden: true }
+        : { mode: selfRule.mode, extensions: [...selfRule.extensions] };
+      for (const entry of rows) {
+        entry.hidden = hiddenByRow.has(entry) ? hiddenByRow.get(entry) : false;
+      }
+      this.linkGroupSoloState = null;
+      groupsCtrl?.syncRows(false);
+    } else {
+      const selfHidden = this.linkGroupSoloState
+        ? this.linkGroupSoloState.selfHidden
+        : !!selfRule.hidden;
+      const hiddenByRow =
+        this.linkGroupSoloState?.hiddenByRow ||
+        new Map(rows.map((entry) => [entry, !!entry.hidden]));
+      const wantSelfHidden = target !== 'self';
+      this.plugin.data.settings.self_links = wantSelfHidden
+        ? { mode: selfRule.mode, extensions: [...selfRule.extensions], hidden: true }
+        : { mode: selfRule.mode, extensions: [...selfRule.extensions] };
+      for (const entry of rows) {
+        entry.hidden = entry !== target;
+      }
+      this.linkGroupSoloState = { target, selfHidden, hiddenByRow };
+      groupsCtrl?.syncRows(false);
+    }
+
+    this.selfLinksControlState?.refresh?.();
+    if (this.plugin.needsCodeLinkIndex?.()) {
+      void this.plugin.ensureCodeLinksReady?.();
+    }
+    this.plugin.schedulePersist();
+    this.applyRefreshMode('data');
+  }
+
+  buildSelfLinksControl(parentEl) {
+    const getInv = () =>
+      (this.plugin.getLinkableExtensionInventory?.() || []).filter(
+        ([extension]) => extension !== OTHER_FILE_EXTENSION_KEY
+      );
+    let editing = false;
+    let rowEl = null;
+    let visibilityBtn = null;
+
+    const getRule = () => normalizeSelfLinksRule(this.plugin.data.settings.self_links, ['md']);
+    const isRuleEmpty = (rule = getRule()) => rule.mode === 'only' && rule.extensions.length === 0;
+
+    const syncVisibilityBtn = (nextEditing = editing) => {
+      editing = !!nextEditing;
+      const rule = getRule();
+      const hidden = !!rule.hidden;
+      const showEye = !editing && !isRuleEmpty(rule);
+      if (rowEl) rowEl.toggleClass('is-hidden', hidden);
+      if (!visibilityBtn) return;
+      const lbl = hidden ? 'Show file links' : 'Hide file links';
+      visibilityBtn.setAttribute('aria-label', lbl);
+      visibilityBtn.setAttribute('title', `${lbl} (Alt-click: show only file links)`);
+      visibilityBtn.setAttribute('aria-pressed', hidden ? 'true' : 'false');
+      setIcon(visibilityBtn, hidden ? 'eye-off' : 'eye');
+      visibilityBtn.style.display = showEye ? '' : 'none';
+      visibilityBtn.disabled = !showEye;
+      visibilityBtn.setAttribute('data-inactive', showEye ? 'false' : 'true');
+      visibilityBtn.tabIndex = showEye ? 0 : -1;
+    };
+
+    const ctrl = this.buildMultiSelectFilterControl(parentEl, {
+      headerText: 'File links',
+      ariaLabel: 'File links',
+      placeholder: 'Filter file types...',
+      clearLabel: 'Clear file links search',
+      emptyTitle: 'No displayed file types',
+      optionKind: 'self-link-extension',
+      allText: 'All displayed types',
+      noneText: 'No file links',
+      getInventory: () =>
+        getInv().map(([extension, count]) => ({
+          key: extension,
+          value: extension || '__no_extension__',
+          title: formatExtensionLabel(extension),
+          searchText: extension || formatExtensionLabel(extension),
+          count,
+        })),
+      getExcludedSet: (inv = []) => {
+        const rule = getRule();
+        const keys = inv.map((entry) => entry.key);
+        return new Set(keys.filter((ext) => !isExtensionAllowedByRule(rule, ext)));
+      },
+      onEditStateChange: (isEditing) => {
+        syncVisibilityBtn(isEditing);
+      },
+      onUpdateExcluded: (next, inv = []) => {
+        const keys = inv.map((entry) => entry.key);
+        const prevRule = getRule();
+        const nextRule = this.updateLinkGroupRuleFromSelection(prevRule, keys, next);
+        this.plugin.data.settings.self_links = prevRule.hidden
+          ? { ...nextRule, hidden: true }
+          : nextRule;
+        syncVisibilityBtn(editing);
+        if (this.plugin.needsCodeLinkIndex?.()) {
+          void this.plugin.ensureCodeLinksReady?.();
+        }
+      },
+      onSelectOnly: (selectedKeys) => {
+        const prevRule = getRule();
+        const nextRule = { mode: 'only', extensions: normalizeExtensionList(selectedKeys) };
+        this.plugin.data.settings.self_links = prevRule.hidden
+          ? { ...nextRule, hidden: true }
+          : nextRule;
+        syncVisibilityBtn(editing);
+        if (this.plugin.needsCodeLinkIndex?.()) {
+          void this.plugin.ensureCodeLinksReady?.();
+        }
+      },
+    });
+
+    rowEl = ctrl.row;
+    visibilityBtn = ctrl.wrap.createEl('button', {
+      cls: 'graphfrontier-group-visibility',
+      attr: { type: 'button' },
+    });
+    this.registerDomEvent(visibilityBtn, 'mousedown', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+    });
+    this.registerDomEvent(visibilityBtn, 'click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (isRuleEmpty()) return;
+      this.toggleLinkSourceVisibility('self', event.altKey);
+    });
+
+    this.selfLinksControlState = {
+      headerRow: ctrl.headerRow,
+      visibilityBtn,
+      rowEl,
+      refresh: () => {
+        ctrl.refreshSummary();
+        syncVisibilityBtn(editing);
+      },
+    };
+    syncVisibilityBtn(false);
+    return this.selfLinksControlState;
+  }
+
+  buildLinkGroupsControl(parentEl) {
+    const section = parentEl.createDiv({ cls: 'graphfrontier-groups' });
+    this.linkGroupSoloState = null;
+
+    const isRowComplete = (rowState) => rowState.extensions.length > 0;
+    const serializeRow = (rowState) => ({
+      extensions: [...rowState.extensions],
+      ...(rowState.hidden ? { hidden: true } : {}),
+    });
+    const refreshVisibilityBtn = (rowState) => {
+      if (!rowState.visibilityBtn) return;
+      const lbl = rowState.hidden ? 'Show cross-type link group' : 'Hide cross-type link group';
+      rowState.visibilityBtn.setAttribute('aria-label', lbl);
+      rowState.visibilityBtn.setAttribute(
+        'title',
+        `${lbl} (Alt-click: show only this cross-type link group)`
+      );
+      rowState.visibilityBtn.setAttribute('aria-pressed', rowState.hidden ? 'true' : 'false');
+      setIcon(rowState.visibilityBtn, rowState.hidden ? 'eye-off' : 'eye');
+      rowState.row.toggleClass('is-hidden', !!rowState.hidden);
+      const showEye = isRowComplete(rowState) && !rowState.editing;
+      rowState.visibilityBtn.disabled = !showEye;
+      rowState.visibilityBtn.setAttribute('data-inactive', showEye ? 'false' : 'true');
+      rowState.visibilityBtn.tabIndex = showEye ? 0 : -1;
+    };
+
+    const editor = this.createQueryRowEditor(section, {
+      name: 'link-groups',
+      placeholder: 'Add group...',
+      icon: 'more-horizontal',
+      label: 'Cross-type link group actions',
+      duplicateTitle: 'Duplicate cross-type link group',
+      duplicateBeforeFillMenu: true,
+      deleteTitle: 'Delete cross-type link group',
+      deleteWarning: true,
+      isComplete: isRowComplete,
+      isEmpty: (rowState) => !isRowComplete(rowState),
+      draggableWhen: (rowState) => !rowState.editing,
+      extractEntry: (rowState) => (isRowComplete(rowState) ? serializeRow(rowState) : null),
+      decorate: (rowState, initialGroup) => {
+        rowState.id = rowState.id || this.plugin.createGroupId();
+        rowState.hidden = initialGroup?.hidden === true;
+        rowState.extensions = initialGroup ? normalizeExtensionList(initialGroup.extensions) : [];
+        const getInv = () => this.plugin.getLinkableExtensionInventory?.() || [];
+        rowState.ctrl = this.buildMultiSelectFilterControl(section, {
+          noHeader: true,
+          editorRow: rowState,
+          ariaLabel: 'Cross-type link group',
+          placeholder: 'Add group...',
+          clearLabel: 'Clear cross-type link group search',
+          emptyTitle: 'No displayed file types',
+          optionKind: 'link-group-extension',
+          explicitSummary: true,
+          allText: '',
+          noneText: '',
+          getInventory: () =>
+            getInv().map(([extension, count]) => ({
+              key: extension,
+              value: extension || '__no_extension__',
+              title: formatExtensionLabel(extension),
+              searchText:
+                extension === OTHER_FILE_EXTENSION_KEY
+                  ? 'other __other__'
+                  : extension || formatExtensionLabel(extension),
+              count,
+            })),
+          getExcludedSet: (inv = []) =>
+            new Set(
+              inv.map((entry) => entry.key).filter((ext) => !rowState.extensions.includes(ext))
+            ),
+          onEditStateChange: (isEditing) => {
+            rowState.editing = isEditing;
+            this.refreshQueryRow(editor, rowState);
+          },
+          onUpdateExcluded: (next, inv = []) => {
+            const keys = inv.map((entry) => entry.key);
+            const visibleSelected = keys.filter((ext) => !next.has(ext));
+            if (keys.length > 0 && visibleSelected.length === 0) {
+              rowState.extensions = [];
+            } else {
+              const preserved = rowState.extensions.filter((ext) => !keys.includes(ext));
+              rowState.extensions = normalizeExtensionList([...preserved, ...visibleSelected]);
+            }
+            this.refreshQueryRow(editor, rowState);
+            this.persistQueryRows(editor, { pruneEmpty: false });
+          },
+          onSelectOnly: (selectedKeys) => {
+            rowState.extensions = normalizeExtensionList(selectedKeys);
+            this.refreshQueryRow(editor, rowState);
+            this.persistQueryRows(editor, { pruneEmpty: false });
+          },
+          onAfterClose: () => {
+            this.persistQueryRows(editor, { pruneEmpty: true });
+          },
+        });
+        this.attachRowVisibilityButton(rowState, (event) => {
+          if (!isRowComplete(rowState)) return;
+          this.toggleLinkSourceVisibility(rowState, event.altKey);
+        });
+      },
+      bindInput: () => {},
+      refresh: refreshVisibilityBtn,
+      cloneEntry: (rowState) => {
+        this.linkGroupSoloState = null;
+        return serializeRow(rowState);
+      },
+      fillMenu: (menu, rowState, _rect, isCurrentContext) => {
+        const isSoloed = this.linkGroupSoloState?.target === rowState;
+        menu.addItem((item) =>
+          item
+            .setTitle(
+              isSoloed ? 'Restore cross-type link groups' : 'Show only this cross-type link group'
+            )
+            .setIcon(isSoloed ? 'eye-off' : 'eye')
+            .onClick(() => {
+              if (!isCurrentContext()) return;
+              if (!isRowComplete(rowState)) return;
+              this.toggleLinkSourceVisibility(rowState, true);
+            })
+        );
+      },
+      onDelete: (rowState) => {
+        if (this.linkGroupSoloState?.target === rowState) {
+          this.linkGroupSoloState = null;
+        }
+      },
+      save: (entries) => {
+        this.plugin.data.settings.link_groups = entries;
+        if (this.plugin.needsCodeLinkIndex?.()) {
+          void this.plugin.ensureCodeLinksReady?.();
+        }
+      },
+      onMutate: (event) => {
+        this.plugin.schedulePersist();
+        if (event?.kind !== 'drag') this.applyRefreshMode('data');
+      },
+    });
+    this.linkGroupEditorRows = editor.rows;
+
+    this.linkGroupsController = {
+      getCompleteRows: () => editor.rows.filter(isRowComplete),
+      syncRows: (closed = false) => {
+        for (const entry of editor.rows) this.refreshQueryRow(editor, entry);
+        this.persistQueryRows(editor, { pruneEmpty: !!closed });
+      },
+    };
+
+    const populateRows = () => {
+      section.empty();
+      editor.rows.length = 0;
+      this.linkGroupSoloState = null;
+      const groups = normalizeLinkGroups(this.plugin.data.settings.link_groups, []);
+      this.plugin.data.settings.link_groups = groups;
+      for (const group of groups) this.addQueryRow(editor, group);
+      this.addQueryRow(editor, null);
+    };
+
+    populateRows();
+    return {
+      refreshAll: () => {
+        const activeOpenRow = editor.rows.find(
+          (rowState) => rowState.queryInput === this.inputSuggestInputEl
+        );
+        if (activeOpenRow) {
+          for (const rowState of editor.rows) {
+            if (rowState !== activeOpenRow) rowState.ctrl.refreshSummary();
+          }
+          return;
+        }
+        const cleaned = normalizeLinkGroups(this.plugin.data.settings.link_groups, []);
+        const current = editor.rows.filter(isRowComplete).map(serializeRow);
+        if (JSON.stringify(cleaned) !== JSON.stringify(current)) {
+          populateRows();
+          return;
+        }
+        for (const rowState of editor.rows) {
+          rowState.ctrl.refreshSummary();
+          this.refreshQueryRow(editor, rowState);
+        }
+      },
+    };
   }
 
   // Untitled visual group inside a side-panel section.
@@ -1480,16 +2053,13 @@ class GraphFrontierView extends ItemView {
         key === 'strong_pull_multiplier' ||
         key === 'base_link_strength' ||
         key === 'link_distance' ||
-        key === 'orbit_distance' ||
         key === 'repel_strength' ||
         key === 'repel_radius' ||
-        key === 'center_strength' ||
-        key === 'damping'
+        key === 'orphan_push' ||
+        key === 'orphan_pushback' ||
+        key === 'center_strength'
       ) {
         this.kickLayoutSearch();
-      }
-      if (key === 'link_distance' || key === 'orbit_distance') {
-        this.recomputeOrbitRadii();
       }
       this.plugin.schedulePersist();
       this.applyRefreshMode(refreshMode);
@@ -1636,7 +2206,7 @@ class GraphFrontierView extends ItemView {
       const prefix = this.getSearchInputPrefix(rawQuery);
       const parsed = this.parseSearchQuery(rawQuery);
       if (
-        (!parsed.query && parsed.source !== 'list' && !sourceChosen) ||
+        (!parsed.query && !['list', 'ext'].includes(parsed.source) && !sourceChosen) ||
         searchInput.selectionStart < prefix.length
       ) {
         return {
@@ -1810,7 +2380,7 @@ class GraphFrontierView extends ItemView {
 
   getSearchInputPrefix(rawQueryText) {
     return (
-      /^(?:name|tag|path|file|line|section|list|\[[^\]]+\])\s*:\s*/i.exec(
+      /^(?:name|tag|path|file|file-type|ext|type|line|section|list|\[[^\]]+\])\s*:\s*/i.exec(
         String(rawQueryText || '')
       )?.[0] || 'name:'
     );
@@ -1851,6 +2421,7 @@ class GraphFrontierView extends ItemView {
     const base = [
       { value: 'path:', description: 'match path of the file' },
       { value: 'file:', description: 'match file name' },
+      { value: 'file-type:', description: 'match file type / extension' },
       { value: 'tag:', description: 'search for tags' },
       { value: 'list:', description: 'match a node list' },
       { value: 'line:', description: 'search keywords on same line' },
@@ -1880,7 +2451,11 @@ class GraphFrontierView extends ItemView {
       ? optionItems.filter((option) => {
           const valueText = String(option.value || '').toLowerCase();
           const descriptionText = String(option.description || '').toLowerCase();
-          return valueText.includes(text) || descriptionText.includes(text);
+          return (
+            valueText.includes(text) ||
+            descriptionText.includes(text) ||
+            (valueText === 'file-type:' && 'ext:'.includes(text))
+          );
         })
       : optionItems;
     return filteredItems.map((option) => ({
@@ -1961,6 +2536,17 @@ class GraphFrontierView extends ItemView {
       }));
     }
 
+    if (parsed.source === 'ext') {
+      const values = this.plugin.getGroupValueSuggestions('ext', parsed.query, '', limit);
+      return values.map((value) => ({
+        title: value === 'other' ? 'Other' : `.${value}`,
+        value: `file-type:${value}`,
+        description: value === 'other' ? 'file-type:other' : '',
+        kind: 'value',
+        selectable: true,
+      }));
+    }
+
     if (!['path', 'file', 'tag', 'section'].includes(parsed.source)) return [];
     const values = this.plugin.getGroupValueSuggestions(parsed.source, parsed.query, '', limit);
     return values.map((value) => ({
@@ -2011,12 +2597,36 @@ class GraphFrontierView extends ItemView {
   }
 
   getSearchSuggestionPack(rawQueryText, limit = Number.POSITIVE_INFINITY) {
-    return this.getQuerySuggestionPack(this.normalizeSearchInput(rawQueryText), {
+    const normalized = this.normalizeSearchInput(rawQueryText);
+    const pack = this.getQuerySuggestionPack(normalized, {
       allowName: true,
       implicitSource: 'name',
       showTypeSuggestionsWhenTyping: false,
       limit,
     });
+    const parsed = this.parseSearchQuery(normalized);
+    if (parsed.source === 'name' && parsed.query) {
+      const q = parsed.query.trim().toLowerCase();
+      if ('file-type:'.startsWith(q) || q === 'ext' || q === 'ext:') {
+        const hasSource = pack.items.some((item) => item.value === 'file-type:');
+        if (!hasSource) {
+          return {
+            ...pack,
+            items: [
+              ...pack.items,
+              {
+                title: 'file-type:',
+                value: 'file-type:',
+                description: 'match file type / extension',
+                kind: 'source',
+                selectable: true,
+              },
+            ],
+          };
+        }
+      }
+    }
+    return pack;
   }
 
   getGroupQuerySuggestions(queryText = '') {
@@ -2105,6 +2715,18 @@ class GraphFrontierView extends ItemView {
         .includes(needle);
     if (parsed.source === 'path') return includesCI(meta.path);
     if (parsed.source === 'file') return includesCI(meta.fileName);
+    if (parsed.source === 'ext') {
+      const cleanNeedle = needle.replace(/^\.+/u, '');
+      if (!cleanNeedle) return false;
+      const fileType = String(meta.fileType || '').toLowerCase();
+      if (cleanNeedle === 'other') {
+        return fileType === OTHER_FILE_EXTENSION_KEY || fileType === 'other';
+      }
+      if (cleanNeedle === OTHER_FILE_EXTENSION_KEY) {
+        return fileType === OTHER_FILE_EXTENSION_KEY;
+      }
+      return fileType === cleanNeedle;
+    }
     if (parsed.source === 'tag')
       return Array.isArray(meta.tags) && meta.tags.some((tag) => includesCI(tag));
     if (parsed.source === 'section')
@@ -2221,7 +2843,8 @@ class GraphFrontierView extends ItemView {
       ? `${prefix}${String(node.label || '')}`
       : String(node.label || '');
     if (this.searchInputEl) this.searchInputEl.value = this.searchInputValue;
-    this.markSearchVisibilityDirty();
+    this.syncSearchMatchesLive();
+    if (this.searchMode === 'find') this.searchMatchedNodeIds.add(node.id);
     this.syncSearchClearButtonVisibility();
     this.plugin.schedulePersist(250, { layout: false });
   }
@@ -2738,8 +3361,10 @@ class GraphFrontierView extends ItemView {
         ...(meta.multiSelect
           ? {
               extension: rawSuggestion.extension,
+              filterKey: rawSuggestion.filterKey,
               count: rawSuggestion.count,
               isChecked: rawSuggestion.isChecked,
+              onOnly: typeof rawSuggestion?.onOnly === 'function' ? rawSuggestion.onOnly : null,
             }
           : {}),
         onAction,
@@ -2799,8 +3424,12 @@ class GraphFrontierView extends ItemView {
       itemEl.className = isBulk
         ? 'graphfrontier-sidepanel-toggle graphfrontier-sidepanel-inline-toggle graphfrontier-input-menu-bulk'
         : 'graphfrontier-input-menu-item';
-      if (isBulk) itemEl.setAttribute('type', 'button');
-      else itemEl.setAttribute('role', 'option');
+      if (isBulk) {
+        itemEl.setAttribute('type', 'button');
+        if (!suggestion.selectable) itemEl.disabled = true;
+      } else {
+        itemEl.setAttribute('role', 'option');
+      }
       const hasAction = typeof suggestion.onAction === 'function';
       let checkbox = null;
       if (meta.multiSelect && typeof suggestion.isChecked === 'function') {
@@ -2809,6 +3438,14 @@ class GraphFrontierView extends ItemView {
         checkbox.type = 'checkbox';
         checkbox.tabIndex = -1;
         checkbox.setAttribute('aria-label', suggestion.title);
+        checkbox.addEventListener('click', (event) => {
+          event.stopPropagation();
+          if (event.altKey && typeof suggestion.onOnly === 'function') {
+            event.preventDefault();
+            suggestion.onOnly(suggestion);
+            syncChecks();
+          }
+        });
         checkbox.addEventListener('change', () => select(String(suggestion.value), suggestion));
         itemEl.appendChild(checkbox);
       }
@@ -2831,6 +3468,28 @@ class GraphFrontierView extends ItemView {
         descEl.className = 'graphfrontier-input-menu-desc';
         descEl.textContent = suggestion.description;
         textContainerEl.appendChild(descEl);
+      }
+
+      if (checkbox && typeof suggestion.onOnly === 'function') {
+        const onlyBtnEl = ownerDocument.createElement('button');
+        onlyBtnEl.className = 'graphfrontier-input-menu-only';
+        onlyBtnEl.setAttribute('type', 'button');
+        onlyBtnEl.tabIndex = -1;
+        onlyBtnEl.textContent = 'Only';
+        const onlyLabel = `Only ${suggestion.title}`;
+        onlyBtnEl.setAttribute('aria-label', onlyLabel);
+        onlyBtnEl.setAttribute('title', `${onlyLabel} (Alt-click)`);
+        onlyBtnEl.addEventListener('mousedown', (event) => {
+          event.preventDefault();
+          event.stopPropagation();
+        });
+        onlyBtnEl.addEventListener('click', (event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          suggestion.onOnly(suggestion);
+          syncChecks();
+        });
+        itemEl.appendChild(onlyBtnEl);
       }
 
       if (checkbox && suggestion.count != null) {
@@ -2857,8 +3516,15 @@ class GraphFrontierView extends ItemView {
         itemEl.appendChild(actionBtnEl);
       }
 
-      if (!suggestion.selectable) itemEl.classList.add('is-disabled');
-      else {
+      if (!suggestion.selectable) {
+        itemEl.classList.add('is-disabled');
+        if (meta.multiSelect) {
+          itemEl.addEventListener('mousedown', (event) => {
+            event.preventDefault();
+            event.stopPropagation();
+          });
+        }
+      } else {
         selectableEntries.push({ itemEl, suggestion, checkbox });
         itemEl.addEventListener('mousedown', (event) => {
           event.preventDefault();
@@ -2871,6 +3537,11 @@ class GraphFrontierView extends ItemView {
           if (event.target === checkbox) return;
           event.preventDefault();
           event.stopPropagation();
+          if (event.altKey && typeof suggestion.onOnly === 'function') {
+            suggestion.onOnly(suggestion);
+            syncChecks();
+            return;
+          }
           select(String(suggestion.value), suggestion);
         });
       }
@@ -3153,8 +3824,19 @@ class GraphFrontierView extends ItemView {
       placeholder: 'Enter group...',
       icon: 'settings-2',
       label: 'Group color and settings',
+      duplicateTitle: 'Duplicate group',
       deleteTitle: 'Delete group',
       decorate: (rowState, group) => this.decorateGroupRow(editor, rowState, group),
+      cloneEntry: (rowState) => {
+        this.groupSoloState = null;
+        return {
+          id: this.plugin.createGroupId(),
+          query: String(rowState.queryInput.value || '').trim(),
+          color: this.plugin.normalizeGroupColor(rowState.colorInput.value),
+          hidden: rowState.hidden === true,
+          settings: { ...rowState.settings },
+        };
+      },
       fillMenu: (menu, rowState, rect) => {
         this.addVisualSettingsToMenu(
           menu,
@@ -3165,6 +3847,7 @@ class GraphFrontierView extends ItemView {
           { group: rowState }
         );
         this.addStrongPullSliderToMenu(menu, { ids: [] }, { group: rowState });
+        menu.addSeparator();
       },
       save: (entries) =>
         this.plugin.updateGroups(
@@ -3187,6 +3870,25 @@ class GraphFrontierView extends ItemView {
   }
 
   // The settings button shows the group color; the eye sits inside the query field.
+  attachRowVisibilityButton(rowState, onClick) {
+    const visibilityBtn = rowState.inputWrap.createEl('button', {
+      cls: 'graphfrontier-group-visibility',
+    });
+    rowState.visibilityBtn = visibilityBtn;
+    rowState.controls.push(visibilityBtn);
+    // Keep focus and the suggestion menu away from the input when using the eye.
+    this.registerDomEvent(visibilityBtn, 'mousedown', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+    });
+    this.registerDomEvent(visibilityBtn, 'click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      onClick(event);
+    });
+    return visibilityBtn;
+  }
+
   decorateGroupRow(editor, rowState, group) {
     rowState.colorInput = rowState.row.createEl('input', {
       cls: 'graphfrontier-group-color-value',
@@ -3207,23 +3909,11 @@ class GraphFrontierView extends ItemView {
     };
     rowState.refreshSwatch();
 
-    const visibilityBtn = rowState.inputWrap.createEl('button', {
-      cls: 'graphfrontier-group-visibility',
-    });
-    rowState.visibilityBtn = visibilityBtn;
-    rowState.controls.push(visibilityBtn);
-    this.refreshGroupVisibilityButton(rowState);
-    // Keep focus and the suggestion menu away from the query field when using the eye.
-    this.registerDomEvent(visibilityBtn, 'mousedown', (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-    });
-    this.registerDomEvent(visibilityBtn, 'click', (event) => {
-      event.preventDefault();
-      event.stopPropagation();
+    this.attachRowVisibilityButton(rowState, (event) => {
       this.toggleGroupVisibility(rowState, event.altKey);
       this.persistQueryRows(editor);
     });
+    this.refreshGroupVisibilityButton(rowState);
   }
 
   // Hide keeps hidden groups in physics; Exclude removes them like blacklist rules.
@@ -3264,7 +3954,9 @@ class GraphFrontierView extends ItemView {
   removeExtraEmptyRows(rowStates, isEmpty) {
     const active = this.contentEl.ownerDocument?.activeElement;
     const emptyRows = rowStates.filter(isEmpty);
-    const kept = emptyRows.find((rowState) => rowState.queryInput === active) || rowStates.at(-1);
+    const kept =
+      emptyRows.find((rowState) => rowState.editing || rowState.queryInput === active) ||
+      rowStates.at(-1);
     for (const rowState of emptyRows) {
       if (rowState === kept) continue;
       rowStates.splice(rowStates.indexOf(rowState), 1);
@@ -3272,8 +3964,8 @@ class GraphFrontierView extends ItemView {
     }
   }
 
-  // Groups and Filters share one query-row editor: suggestions, saving on input, Enter and
-  // blur, a single empty row, handle drag, and a menu button with the row's Delete action.
+  // Groups, Filters, and Cross-type link groups share one row-list controller: suggestions or
+  // custom input bindings, persistence, single trailing empty row, drag reorder, duplicate, delete.
   createQueryRowEditor(sectionEl, options) {
     return { sectionEl, rows: [], ...options };
   }
@@ -3287,21 +3979,43 @@ class GraphFrontierView extends ItemView {
     return !String(rowState.queryInput.value || '').trim();
   }
 
+  isEditorRowComplete(editor, rowState) {
+    return typeof editor.isComplete === 'function'
+      ? !!editor.isComplete(rowState)
+      : this.isQueryRowComplete(rowState);
+  }
+
+  isEditorRowEmpty(editor, rowState) {
+    return typeof editor.isEmpty === 'function'
+      ? !!editor.isEmpty(rowState)
+      : this.isQueryRowEmpty(rowState);
+  }
+
   refreshQueryRow(editor, rowState) {
-    const complete = this.isQueryRowComplete(rowState);
-    rowState.row.toggleClass('is-empty', this.isQueryRowEmpty(rowState));
+    const complete = this.isEditorRowComplete(editor, rowState);
+    rowState.row.toggleClass('is-empty', this.isEditorRowEmpty(editor, rowState));
     rowState.row.toggleClass('is-complete', complete);
-    setEditorRowReady(rowState, complete);
+    const draggable =
+      typeof editor.draggableWhen === 'function' ? !!editor.draggableWhen(rowState) : true;
+    setEditorRowReady(rowState, complete, { draggable });
     editor.refresh?.(rowState);
   }
 
-  persistQueryRows(editor) {
+  persistQueryRows(editor, { pruneEmpty = true } = {}) {
     const entries = [];
     for (const rowState of editor.rows) {
-      const parsed = this.plugin.parseGroupQuery(String(rowState.queryInput.value || '').trim());
+      if (typeof editor.extractEntry === 'function') {
+        const extracted = editor.extractEntry(rowState);
+        if (extracted) entries.push(extracted);
+        continue;
+      }
+      const rawQuery = String(rowState.queryInput.value || '').trim();
+      const parsed = this.plugin.parseGroupQuery(rawQuery);
       if (!parsed || !String(parsed.value || '').trim()) continue;
+      const queryType =
+        parsed.type === 'ext' ? (/^ext\s*:/i.test(rawQuery) ? 'ext' : 'file-type') : parsed.type;
       const query = this.plugin.composeGroupQuery(
-        parsed.type,
+        queryType,
         parsed.value,
         parsed.propertyKey || ''
       );
@@ -3310,9 +4024,12 @@ class GraphFrontierView extends ItemView {
       entries.push({ rowState, query });
     }
     editor.save(entries);
-    this.removeExtraEmptyRows(editor.rows, (rowState) => this.isQueryRowEmpty(rowState));
-    if (editor.rows.every((rowState) => this.isQueryRowComplete(rowState)))
+    if (pruneEmpty) {
+      this.removeExtraEmptyRows(editor.rows, (rowState) => this.isEditorRowEmpty(editor, rowState));
+    }
+    if (editor.rows.every((rowState) => this.isEditorRowComplete(editor, rowState))) {
       this.addQueryRow(editor, null);
+    }
     editor.afterPersist?.();
   }
 
@@ -3337,74 +4054,78 @@ class GraphFrontierView extends ItemView {
       update();
     };
 
-    const openSuggestMenu = () => {
-      const suggestionPack = this.getGroupQuerySuggestions(String(queryInput.value || ''));
-      const items = Array.isArray(suggestionPack?.items) ? suggestionPack.items : [];
-      if (items.length === 0) {
-        this.closeInputSuggestMenu();
-        return;
-      }
-      this.showInputSuggestMenu(
-        queryInput,
-        items,
-        (selectedText) => {
-          queryInput.value = selectedText;
-          update();
-          const shouldOpenValueMenu = /:\s*$/.test(String(selectedText || '').trim());
-          if (shouldOpenValueMenu) {
-            this.contentEl.win.setTimeout(() => {
-              queryInput.focus();
-              openSuggestMenu();
-            }, 0);
-          }
-        },
-        { title: suggestionPack?.menuTitle || '' }
-      );
-    };
+    if (typeof editor.bindInput === 'function') {
+      editor.bindInput(editor, rowState, { update, commit });
+    } else {
+      const openSuggestMenu = () => {
+        const suggestionPack = this.getGroupQuerySuggestions(String(queryInput.value || ''));
+        const items = Array.isArray(suggestionPack?.items) ? suggestionPack.items : [];
+        if (items.length === 0) {
+          this.closeInputSuggestMenu();
+          return;
+        }
+        this.showInputSuggestMenu(
+          queryInput,
+          items,
+          (selectedText) => {
+            queryInput.value = selectedText;
+            update();
+            const shouldOpenValueMenu = /:\s*$/.test(String(selectedText || '').trim());
+            if (shouldOpenValueMenu) {
+              this.contentEl.win.setTimeout(() => {
+                queryInput.focus();
+                openSuggestMenu();
+              }, 0);
+            }
+          },
+          { title: suggestionPack?.menuTitle || '' }
+        );
+      };
 
-    this.registerDomEvent(queryInput, 'input', () => {
-      rowState.editing = true;
-      update();
-      openSuggestMenu();
-    });
-    this.registerDomEvent(queryInput, 'keydown', (event) => {
-      const hasActiveMenu =
-        !!this.inputSuggestMenu &&
-        this.inputSuggestInputEl &&
-        this.inputSuggestInputEl === queryInput;
-      if (hasActiveMenu && event.key === 'ArrowDown') {
-        event.preventDefault();
-        this.moveInputSuggestSelection(1);
-        return;
-      }
-      if (hasActiveMenu && event.key === 'ArrowUp') {
-        event.preventDefault();
-        this.moveInputSuggestSelection(-1);
-        return;
-      }
-      if (hasActiveMenu && event.key === 'Escape') {
-        event.preventDefault();
-        this.closeInputSuggestMenu();
-        return;
-      }
-      if (event.key !== 'Enter') return;
-      event.preventDefault();
-      if (hasActiveMenu && this.selectInputSuggestActive()) {
+      this.registerDomEvent(queryInput, 'input', () => {
+        rowState.editing = true;
         update();
-        return;
-      }
-      commit();
-      this.closeInputSuggestMenu();
-    });
-    this.registerDomEvent(queryInput, 'blur', () => {
-      commit();
-      this.contentEl.win.setTimeout(() => {
-        if (!this.inputSuggestInputEl || this.inputSuggestInputEl !== queryInput) return;
+        openSuggestMenu();
+      });
+      this.registerDomEvent(queryInput, 'keydown', (event) => {
+        const hasActiveMenu =
+          !!this.inputSuggestMenu &&
+          this.inputSuggestInputEl &&
+          this.inputSuggestInputEl === queryInput;
+        if (hasActiveMenu && event.key === 'ArrowDown') {
+          event.preventDefault();
+          this.moveInputSuggestSelection(1);
+          return;
+        }
+        if (hasActiveMenu && event.key === 'ArrowUp') {
+          event.preventDefault();
+          this.moveInputSuggestSelection(-1);
+          return;
+        }
+        if (hasActiveMenu && event.key === 'Escape') {
+          event.preventDefault();
+          this.closeInputSuggestMenu();
+          return;
+        }
+        if (event.key !== 'Enter') return;
+        event.preventDefault();
+        if (hasActiveMenu && this.selectInputSuggestActive()) {
+          update();
+          return;
+        }
+        commit();
         this.closeInputSuggestMenu();
-      }, 0);
-    });
-    this.registerDomEvent(queryInput, 'click', openSuggestMenu);
-    this.registerDomEvent(queryInput, 'focus', openSuggestMenu);
+      });
+      this.registerDomEvent(queryInput, 'blur', () => {
+        commit();
+        this.contentEl.win.setTimeout(() => {
+          if (!this.inputSuggestInputEl || this.inputSuggestInputEl !== queryInput) return;
+          this.closeInputSuggestMenu();
+        }, 0);
+      });
+      this.registerDomEvent(queryInput, 'click', openSuggestMenu);
+      this.registerDomEvent(queryInput, 'focus', openSuggestMenu);
+    }
 
     this.registerDomEvent(button, 'click', (event) => {
       event.preventDefault();
@@ -3412,31 +4133,70 @@ class GraphFrontierView extends ItemView {
       const sourceLayout = this.plugin.getActiveLayoutFileName();
       const rect = button.getBoundingClientRect();
       const menu = new Menu(this.app);
-      editor.fillMenu(menu, rowState, rect);
+      const isCurrentContext = () =>
+        this.plugin.data === sourceData && this.plugin.getActiveLayoutFileName() === sourceLayout;
+      const addDuplicateItem = () => {
+        if (!editor.duplicateTitle || !editor.cloneEntry) return;
+        menu.addItem((item) =>
+          item
+            .setTitle(editor.duplicateTitle)
+            .setIcon('copy')
+            .onClick(() => {
+              if (!isCurrentContext()) return;
+              if (!this.isEditorRowComplete(editor, rowState)) return;
+              const index = editor.rows.indexOf(rowState);
+              if (index < 0) return;
+              const copyRow = this.addQueryRow(editor, editor.cloneEntry(rowState));
+              editor.rows.pop();
+              editor.rows.splice(index + 1, 0, copyRow);
+              const nextRow = editor.rows[index + 2]?.row || null;
+              if (typeof editor.sectionEl.insertBefore === 'function') {
+                editor.sectionEl.insertBefore(copyRow.row, nextRow);
+              } else if (Array.isArray(editor.sectionEl.children)) {
+                const pos = editor.sectionEl.children.indexOf(copyRow.row);
+                if (pos >= 0) editor.sectionEl.children.splice(pos, 1);
+                const refIdx = nextRow ? editor.sectionEl.children.indexOf(nextRow) : -1;
+                editor.sectionEl.children.splice(
+                  refIdx >= 0 ? refIdx : editor.sectionEl.children.length,
+                  0,
+                  copyRow.row
+                );
+              }
+              editor.onDuplicate?.(rowState, copyRow);
+              this.persistQueryRows(editor);
+              editor.onMutate?.({ kind: 'duplicate', rowState, copyRow });
+            })
+        );
+      };
+      if (editor.duplicateBeforeFillMenu) addDuplicateItem();
+      editor.fillMenu(menu, rowState, rect, isCurrentContext);
+      if (!editor.duplicateBeforeFillMenu) addDuplicateItem();
       menu.addSeparator();
-      menu.addItem((item) =>
+      menu.addItem((item) => {
         item
           .setTitle(editor.deleteTitle)
           .setIcon('trash')
           .onClick(() => {
-            if (
-              this.plugin.data !== sourceData ||
-              this.plugin.getActiveLayoutFileName() !== sourceLayout
-            )
-              return;
+            if (!isCurrentContext()) return;
             const index = editor.rows.indexOf(rowState);
             if (index < 0) return;
+            editor.onDelete?.(rowState);
             editor.rows.splice(index, 1);
             row.remove();
             this.persistQueryRows(editor);
-          })
-      );
+            editor.onMutate?.({ kind: 'delete', rowState });
+          });
+        if (editor.deleteWarning) item.setWarning(true);
+        return item;
+      });
       this.showMenuAtPointer(menu, rect.left, rect.bottom, event);
     });
 
     bindEditorRowDrag(rowState, editor.name, (moved) => {
-      if (moveEditorRow(editor.sectionEl, editor.rows, moved, rowState))
+      if (moveEditorRow(editor.sectionEl, editor.rows, moved, rowState)) {
         this.persistQueryRows(editor);
+        editor.onMutate?.({ kind: 'drag', rowState, moved });
+      }
     });
 
     this.refreshQueryRow(editor, rowState);
@@ -3451,8 +4211,14 @@ class GraphFrontierView extends ItemView {
       placeholder: 'Enter filter...',
       icon: 'more-horizontal',
       label: 'Filter mode',
+      duplicateTitle: 'Duplicate rule',
       deleteTitle: 'Delete rule',
       decorate: (rowState, rule) => (rowState.mode = rule?.mode || 'blacklist'),
+      cloneEntry: (rowState) => ({
+        id: this.plugin.createGroupId(),
+        query: String(rowState.queryInput.value || '').trim(),
+        mode: rowState.mode,
+      }),
       refresh: (rowState) => this.refreshQueryRuleMode(rowState),
       fillMenu: (menu, rowState) => this.addQueryRuleModeSwitch(editor, menu, rowState),
       save: (entries) => {
@@ -3611,18 +4377,28 @@ class GraphFrontierView extends ItemView {
     else this.plugin.renderAllViews();
   }
 
-  // Color swatches of the base and attachment node color and every group row show the shape.
+  // Color swatches of the base node color and every group row show the shape.
   refreshShapeSwatches() {
     const shape = this.plugin.getSettings().node_shape;
     applySwatchShape(this.sideControls.get('node_color')?.input, shape);
-    applySwatchShape(this.sideControls.get('attachment_node_color')?.input, shape);
     for (const rowState of this.groupEditorRows || []) rowState.refreshSwatch?.();
+  }
+
+  syncOrphanRepelControlsVisibility() {
+    if (!this.orphanRepelControlsEl) return;
+    const hideOrphans = !!this.plugin.getSettings().hide_orphans;
+    this.orphanRepelControlsEl.hidden = hideOrphans;
+    if (this.orphanRepelControlsEl.style) {
+      this.orphanRepelControlsEl.style.display = hideOrphans ? 'none' : '';
+    }
   }
 
   syncSidePanelControls() {
     this.syncSettingsTabs();
     this.refreshShapeSwatches();
-    this.syncOtherFilesDetails?.();
+    this.syncCodeLinkControls?.(true);
+    this.syncCodeLinkControls?.();
+    this.syncOrphanRepelControlsVisibility();
     if (this.arrowControlsEl) this.arrowControlsEl.hidden = !this.plugin.getSettings().show_arrows;
     if (this.reverseArrowsRowEl)
       this.reverseArrowsRowEl.style.display = this.plugin.getSettings().show_arrows ? '' : 'none';
@@ -3826,9 +4602,19 @@ class GraphFrontierView extends ItemView {
       : scope && scope.layout !== this.plugin.getActiveLayoutFileName()
         ? { nodes: [], edges: [] }
         : projectSubgraphs(fullGraph, this.plugin.data.subgraphs, scope?.id);
-    const { topologyChanged } = this.syncGraphRuntimeState(graphData, { forceSavedPositions });
+    const hideOrphans = !!this.plugin.getSettings().hide_orphans;
+    const respawnNewOrphans =
+      !forceSavedPositions &&
+      !skipLayoutKick &&
+      (opts.respawnNewOrphans === true || (this._lastHideOrphans === true && !hideOrphans));
+    this._lastHideOrphans = hideOrphans;
+    const { topologyChanged } = this.syncGraphRuntimeState(graphData, {
+      forceSavedPositions,
+      respawnNewOrphans,
+    });
     this.markGraphVisibilityDirty();
     this.refreshQueryRuleCounts();
+    this.refreshLinkGroupsSummary?.();
 
     if (this.searchSelectedNodeId && !this.nodeById.has(this.searchSelectedNodeId)) {
       this.searchSelectedNodeId = null;
@@ -3878,7 +4664,7 @@ class GraphFrontierView extends ItemView {
     const { nextNodes, nextNodeById } = this.buildNextNodesFromGraphData(
       graphData.nodes,
       oldNodes,
-      options
+      { ...options, rawEdges: graphData.edges }
     );
     const { nextEdges, nextNeighborsById } = this.buildNextEdgesAndNeighbors(
       graphData.edges,
@@ -3920,21 +4706,179 @@ class GraphFrontierView extends ItemView {
     return { topologyChanged };
   }
 
-  buildNextNodesFromGraphData(rawNodes, oldNodes, options = {}) {
-    const nextNodes = [];
-    const nextNodeById = new Map();
-    const nodeOptions =
-      options.totalCount != null ? options : { ...options, totalCount: rawNodes.length };
-    let index = 0;
-
+  collectLinkedNodeIds(rawNodes, rawEdges) {
+    const validIds = new Set();
     for (const rawNode of rawNodes) {
-      const oldNode = oldNodes.get(rawNode.id);
-      const node = this.createRuntimeNode(rawNode, oldNode, index, nodeOptions);
-      nextNodes.push(node);
-      nextNodeById.set(node.id, node);
-      index += 1;
+      if (rawNode && rawNode.id != null) validIds.add(rawNode.id);
+    }
+    const linkedIds = new Set();
+    if (!Array.isArray(rawEdges) || rawEdges.length === 0) return linkedIds;
+    for (const edge of rawEdges) {
+      if (!edge) continue;
+      const sourceId = typeof edge.source === 'object' ? edge.source?.id : edge.source;
+      const targetId = typeof edge.target === 'object' ? edge.target?.id : edge.target;
+      if (
+        sourceId == null ||
+        targetId == null ||
+        sourceId === '' ||
+        targetId === '' ||
+        sourceId === targetId
+      ) {
+        continue;
+      }
+      if (!validIds.has(sourceId) || !validIds.has(targetId)) continue;
+      linkedIds.add(sourceId);
+      linkedIds.add(targetId);
+    }
+    return linkedIds;
+  }
+
+  hasExistingNodePosition(
+    rawNode,
+    oldNode,
+    forceSavedPositions = false,
+    ignoreSavedPositions = false
+  ) {
+    if (this.plugin.getPin(rawNode.id) || this.plugin.getOrbitPin?.(rawNode.id)) return true;
+    const savedPosition = this.plugin.data?.saved_positions?.[rawNode.id];
+    const hasSaved = !!(
+      savedPosition &&
+      Number.isFinite(savedPosition.x) &&
+      Number.isFinite(savedPosition.y)
+    );
+    if (forceSavedPositions && hasSaved) return true;
+    if (oldNode) return true;
+    if (!ignoreSavedPositions && hasSaved) return true;
+    if (rawNode.meta?.darkEnergy) return true;
+    if (rawNode.meta?.subgraph) return true;
+    return false;
+  }
+
+  computeOrphanSpawnRing(linkedNodes) {
+    if (!Array.isArray(linkedNodes) || linkedNodes.length === 0) return null;
+
+    const xs = new Array(linkedNodes.length);
+    const ys = new Array(linkedNodes.length);
+    for (let i = 0; i < linkedNodes.length; i += 1) {
+      xs[i] = linkedNodes[i].x;
+      ys[i] = linkedNodes[i].y;
+    }
+    xs.sort((a, b) => a - b);
+    ys.sort((a, b) => a - b);
+
+    const centerX = medianOfSorted(xs);
+    const centerY = medianOfSorted(ys);
+
+    const dists = new Array(linkedNodes.length);
+    for (let i = 0; i < linkedNodes.length; i += 1) {
+      dists[i] = Math.hypot(linkedNodes[i].x - centerX, linkedNodes[i].y - centerY);
+    }
+    dists.sort((a, b) => a - b);
+
+    const p90Index = Math.min(dists.length - 1, Math.floor((dists.length - 1) * 0.9));
+    const p90 = dists[p90Index];
+    const outlierFence = Math.max(p90 * 2.0, p90 + 500);
+
+    let linkedRadius = p90;
+    for (let i = dists.length - 1; i >= 0; i -= 1) {
+      if (dists[i] <= outlierFence) {
+        linkedRadius = dists[i];
+        break;
+      }
+    }
+    linkedRadius = Math.min(linkedRadius, MAX_ORPHAN_RING_LINKED_RADIUS);
+
+    const margin = Math.max(MIN_ORPHAN_RING_MARGIN, linkedRadius * 0.25);
+    const innerRadius = Math.max(MIN_ORPHAN_RING_RADIUS, linkedRadius + margin);
+
+    return { centerX, centerY, linkedRadius, innerRadius };
+  }
+
+  buildNextNodesFromGraphData(rawNodes, oldNodes, options = {}) {
+    const hasEdges = Array.isArray(options.rawEdges);
+    const linkedIds = hasEdges ? this.collectLinkedNodeIds(rawNodes, options.rawEdges) : null;
+
+    if (!linkedIds || linkedIds.size === 0) {
+      const nextNodes = [];
+      const nextNodeById = new Map();
+      const nodeOptions =
+        options.totalCount != null ? options : { ...options, totalCount: rawNodes.length };
+      for (let i = 0; i < rawNodes.length; i += 1) {
+        const rawNode = rawNodes[i];
+        const oldNode = oldNodes.get(rawNode.id);
+        const node = this.createRuntimeNode(rawNode, oldNode, i, nodeOptions);
+        nextNodes.push(node);
+        nextNodeById.set(node.id, node);
+      }
+      return { nextNodes, nextNodeById };
     }
 
+    const forceSavedPositions = !!options.forceSavedPositions;
+    const respawnNewOrphans = !!options.respawnNewOrphans && !forceSavedPositions;
+    const nextNodes = new Array(rawNodes.length);
+    const deferredOrphans = [];
+    const linkedNodes = [];
+    const pass1Options = {
+      ...options,
+      totalCount: options.totalCount != null ? options.totalCount : linkedIds.size,
+      orphanSpawn: null,
+      respawnNewOrphans: false,
+    };
+
+    let linkedSpawnIndex = 0;
+    for (let i = 0; i < rawNodes.length; i += 1) {
+      const rawNode = rawNodes[i];
+      const oldNode = oldNodes.get(rawNode.id);
+      const isLinked = linkedIds.has(rawNode.id);
+
+      if (
+        !isLinked &&
+        !this.hasExistingNodePosition(rawNode, oldNode, forceSavedPositions, respawnNewOrphans)
+      ) {
+        deferredOrphans.push({ rawNode, rawIndex: i });
+        continue;
+      }
+
+      const spawnIndex = isLinked ? linkedSpawnIndex++ : i;
+      const node = this.createRuntimeNode(rawNode, oldNode, spawnIndex, pass1Options);
+      nextNodes[i] = node;
+
+      if (
+        isLinked &&
+        !rawNode.meta?.darkEnergy &&
+        !rawNode.meta?.subgraph &&
+        Number.isFinite(node.x) &&
+        Number.isFinite(node.y)
+      ) {
+        linkedNodes.push(node);
+      }
+    }
+
+    if (deferredOrphans.length > 0) {
+      const orphanSpawn = this.computeOrphanSpawnRing(linkedNodes);
+      for (let k = 0; k < deferredOrphans.length; k += 1) {
+        const { rawNode, rawIndex } = deferredOrphans[k];
+        const orphanOptions = orphanSpawn
+          ? {
+              ...options,
+              orphanSpawn,
+              orphanIndex: k,
+              totalCount: deferredOrphans.length,
+            }
+          : { ...options, totalCount: rawNodes.length, orphanSpawn: null };
+        nextNodes[rawIndex] = this.createRuntimeNode(
+          rawNode,
+          undefined,
+          orphanSpawn ? k : rawIndex,
+          orphanOptions
+        );
+      }
+    }
+
+    const nextNodeById = new Map();
+    for (const node of nextNodes) {
+      nextNodeById.set(node.id, node);
+    }
     return { nextNodes, nextNodeById };
   }
 
@@ -3967,6 +4911,7 @@ class GraphFrontierView extends ItemView {
       vx = oldNode.vx;
       vy = oldNode.vy;
     } else if (
+      !options?.respawnNewOrphans &&
       savedPosition &&
       Number.isFinite(savedPosition.x) &&
       Number.isFinite(savedPosition.y)
@@ -3981,9 +4926,19 @@ class GraphFrontierView extends ItemView {
     } else if (rawNode.meta?.subgraph) {
       x = rawNode.meta.subgraph.x;
       y = rawNode.meta.subgraph.y;
+    } else if (options?.orphanSpawn) {
+      const { centerX, centerY, innerRadius } = options.orphanSpawn;
+      const orphanIndex = Number.isFinite(options.orphanIndex) ? options.orphanIndex : index;
+      const baseRadius = Math.sqrt(
+        innerRadius * innerRadius + (orphanIndex + 0.5) * ORPHAN_RING_AREA_PER_NODE
+      );
+      const radius = baseRadius + Math.random() * 14;
+      const angle = orphanIndex * GOLDEN_ANGLE + (Math.random() - 0.5) * 0.06;
+      x = centerX + Math.cos(angle) * radius;
+      y = centerY + Math.sin(angle) * radius;
     } else {
       const largeSpawn = (options?.totalCount || 0) > 500;
-      const angle = largeSpawn ? index * 2.399963229728653 : (index % 360) * (Math.PI / 180);
+      const angle = largeSpawn ? index * GOLDEN_ANGLE : (index % 360) * (Math.PI / 180);
       const radius = 80 + (largeSpawn ? 22 : 10) * Math.sqrt(index + 1);
       const jitterX = (Math.random() - 0.5) * 18;
       const jitterY = (Math.random() - 0.5) * 18;
@@ -4118,7 +5073,7 @@ class GraphFrontierView extends ItemView {
   /*
    * ============================================================
    * PHYSICS BLOCK
-   * Simulation layer: attraction/repulsion forces, damping, orbit logic, and autosave after stabilization.
+   * Simulation layer: attraction/repulsion forces, visual smoothing, orbit logic, and autosave after stabilization.
    * ============================================================
    */
   requestFrame() {
@@ -4135,15 +5090,18 @@ class GraphFrontierView extends ItemView {
       (win.clearTimeout || window.clearTimeout)(this.autosaveTimer);
       this.autosaveTimer = null;
     }
-    this.frameHandle = win.requestAnimationFrame(() => {
+    this.frameHandle = win.requestAnimationFrame((timestamp) => {
       this.frameHandle = null;
-      this.runFrame();
+      this.runFrame(timestamp);
     });
   }
 
   cancelScheduledWork() {
     if (this.frameHandle != null) this.contentEl.win.cancelAnimationFrame(this.frameHandle);
     this.frameHandle = null;
+    this._physicsLastFrameMs = null;
+    this._physicsStepCarry = 0;
+    this._physicsFrameTimeScale = 1;
     if (this.autosaveTimer != null)
       (this.contentEl.win.clearTimeout || window.clearTimeout)(this.autosaveTimer);
     this.autosaveTimer = null;
@@ -4201,18 +5159,46 @@ class GraphFrontierView extends ItemView {
     );
   }
 
-  runFrame() {
+  consumePhysicsStepBudget(frameTimestamp) {
+    if (typeof frameTimestamp !== 'number' || !Number.isFinite(frameTimestamp)) {
+      this._physicsLastFrameMs = null;
+      this._physicsStepCarry = 0;
+      this._physicsFrameTimeScale = 1;
+      return 1;
+    }
+    const prev = this._physicsLastFrameMs;
+    this._physicsLastFrameMs = frameTimestamp;
+    if (prev == null || frameTimestamp < prev || frameTimestamp - prev > 100) {
+      this._physicsStepCarry = 0;
+      this._physicsFrameTimeScale = 1;
+      return 1;
+    }
+    const elapsedMs = Math.min(50, frameTimestamp - prev);
+    const frameTicks = elapsedMs / (1000 / 60);
+    const carry = (this._physicsStepCarry || 0) + frameTicks;
+    if (carry + 1e-4 < 1) {
+      this._physicsStepCarry = carry;
+      this._physicsFrameTimeScale = 1;
+      return 0;
+    }
+    this._physicsStepCarry = frameTicks >= 1 ? 0 : Math.max(0, carry - 1);
+    this._physicsFrameTimeScale = Math.max(1, Math.min(1.5, frameTicks));
+    return 1;
+  }
+
+  runFrame(frameTimestamp) {
     if (!this.isOpen) return;
     if (this.frameHandle != null) this.contentEl.win.cancelAnimationFrame(this.frameHandle);
     this.frameHandle = null;
     if (this.contentEl.ownerDocument?.visibilityState === 'hidden') {
+      this._physicsLastFrameMs = null;
+      this._physicsStepCarry = 0;
+      this._physicsFrameTimeScale = 1;
       this.scheduleLayoutAutosave();
       return;
     }
     this.runningFrame = true;
     try {
-      if (this.plugin.data.legacy_render_settings?.pending_edge_dpr)
-        this.plugin.applyPendingRenderMigration(this.contentEl.win.devicePixelRatio || 1);
       if (this.subgraphScope && !this.hasValidSubgraphScope() && this.nodes.length)
         this.refreshFromVault({ keepCamera: true, skipLayoutKick: true });
       this.finishSubgraphFraming();
@@ -4226,26 +5212,33 @@ class GraphFrontierView extends ItemView {
         const dragging =
           !!this.dragNodeId ||
           (this.dragSelectionOffsets instanceof Map && this.dragSelectionOffsets.size > 0);
+        const physicsActive = this.nodes.length > 0 && (!this.layoutPaused || dragging);
+        let skipSubFrameAutosave = false;
         const batch = { moving: false };
         this.layoutAutosaveBatch = batch;
         try {
-          if (this.nodes.length && (!this.layoutPaused || dragging)) {
-            const startedAt = performance.now();
-            let lastStepMs = 0;
-            const steps = dragging ? 1 : getPhysicsParameters(this.plugin).stepsPerFrame;
-            for (let step = 0; step < steps; step++) {
-              if (step > 0 && performance.now() - startedAt + lastStepMs > 8) break;
-              const stepStartedAt = performance.now();
+          if (physicsActive) {
+            const steps = this.consumePhysicsStepBudget(frameTimestamp);
+            if (steps === 0) {
+              skipSubFrameAutosave = true;
+              stepDisplayMaskPhysics(this);
+            } else {
               this.stepSimulation();
-              lastStepMs = performance.now() - stepStartedAt;
-              if (this.layoutPaused || this.waitingForMetadata || this.plugin.backups?.restoring)
-                break;
+              if (this.layoutPaused || this.waitingForMetadata || this.plugin.backups?.restoring) {
+                this._physicsLastFrameMs = null;
+                this._physicsStepCarry = 0;
+                this._physicsFrameTimeScale = 1;
+              }
             }
+          } else {
+            this._physicsLastFrameMs = null;
+            this._physicsStepCarry = 0;
+            this._physicsFrameTimeScale = 1;
           }
         } finally {
           this.layoutAutosaveBatch = null;
         }
-        if (!this.waitingForMetadata && !this.plugin.backups?.restoring) {
+        if (!skipSubFrameAutosave && !this.waitingForMetadata && !this.plugin.backups?.restoring) {
           stepLayoutAutosavePhysics(this, batch.moving);
         }
       }
@@ -4758,7 +5751,7 @@ class GraphFrontierView extends ItemView {
       abstractFile.extension.toLowerCase() !== 'md'
     ) {
       if (loadToken !== this.quickPreviewLoadToken) return;
-      this.quickPreviewBodyEl.setText('Preview is available only for markdown nodes.');
+      this.quickPreviewBodyEl.setText('Preview is available only for Markdown nodes.');
       return;
     }
 
@@ -5139,7 +6132,7 @@ class GraphFrontierView extends ItemView {
       const sourceData = this.plugin?.data;
       const snapshot = this.selectedNodeIds?.size ? this.captureNodeActionTargets() : null;
       if (snapshot?.ids.length) {
-        this.addCombineSubgraphItem(menu, snapshot);
+        this.addCombineSubgraphItem(menu, snapshot, 'Combine into subgraph', position);
         this.addRemoveFromSubgraphItem(menu, snapshot);
         this.addSelectionActionsToMenu(menu, snapshot, clientX, clientY);
       } else {
@@ -5240,7 +6233,7 @@ class GraphFrontierView extends ItemView {
         (targetNode ? this.getNodeRadius(targetNode) * zoom : 14) + 18
       );
       const panelW = Math.min(256, Math.max(180, vw - 16));
-      const panelH = Math.min(vh - 16, editorEl.offsetHeight || 270);
+      const panelH = Math.min(vh - 16, editorEl.offsetHeight || opts.fallbackHeight || 270);
       let left;
       let top = Math.max(8, Math.min(sy - 30, Math.max(8, vh - panelH - 8)));
       if (vw - (sx + clearance) >= panelW) {
@@ -5365,16 +6358,16 @@ class GraphFrontierView extends ItemView {
     (this.owner || this.plugin).openDataSettings();
   }
 
-  addCombineSubgraphItem(menu, snapshot, title = 'Combine into subgraph') {
+  addCombineSubgraphItem(menu, snapshot, title = 'Combine into subgraph', anchor = null) {
     menu.addItem((item) =>
       item
         .setTitle(title)
         .setIcon('group')
-        .onClick(() => this.editSubgraph(null, snapshot))
+        .onClick(() => this.editSubgraph(null, snapshot, anchor))
     );
   }
 
-  editSubgraph(node = null, snapshot = null) {
+  editSubgraph(node = null, snapshot = null, anchor = null) {
     if (snapshot && !this.isNodeActionSnapshotCurrent(snapshot)) return;
     const source = this.plugin.data;
     const selected = snapshot
@@ -5397,6 +6390,26 @@ class GraphFrontierView extends ItemView {
         throw new Error('Layout changed. Reopen the subgraph editor.');
       this.setSubgraph(item);
     });
+    if (this.wrapEl) {
+      const anchorNodeId = anchor?.nodeId || node?.id || null;
+      const anchorNode = anchorNodeId ? this.nodeById.get(anchorNodeId) : null;
+      const anchorWorld =
+        anchor && Number.isFinite(anchor.x) && Number.isFinite(anchor.y)
+          ? { x: anchor.x, y: anchor.y }
+          : anchorNode
+            ? { x: anchorNode.x, y: anchorNode.y }
+            : { x: initial.x, y: initial.y };
+      this.openFloatingEditor(
+        anchorWorld,
+        (el, close) => modal.renderEditor(el, close, { floating: true }),
+        {
+          nodeId: anchorNodeId,
+          fallbackHeight: 104,
+          onCleanup: () => modal.onClose?.(),
+        }
+      );
+      return modal;
+    }
     modal.open();
     return modal;
   }
@@ -6039,6 +7052,38 @@ class GraphFrontierView extends ItemView {
             group.set('strong_pull_multiplier', this.plugin.clampStrongPullMultiplier(next));
           group.set('strong_pull', next > 0 ? true : null);
         } else for (const entry of targets()) setStrength(entry.id, next);
+        sync();
+      });
+    });
+  }
+
+  // Per-anchor orbit distance slider shown beneath Pin linked while orbit links are active.
+  addOrbitDistanceSliderToMenu(menu, nodeId) {
+    if (!this.getAnchoredOrbitNodeIds(nodeId).length) return;
+    menu.addItem((item) => {
+      item.dom.addClass('graphfrontier-trailing-menu-icon');
+      item.setTitle('Orbit distance').setIcon('orbit');
+      const controls = item.dom.createDiv({ cls: 'graphfrontier-node-visual-control' });
+      const input = controls.createEl('input', {
+        type: 'range',
+        cls: 'graphfrontier-sidepanel-slider',
+      });
+      input.min = String(ORBIT_DISTANCE_MIN);
+      input.max = String(ORBIT_DISTANCE_MAX);
+      input.step = '1';
+      input.setAttribute('aria-label', 'Orbit distance');
+      const value = controls.createSpan({ cls: 'graphfrontier-sidepanel-value' });
+      const sync = () => {
+        const current = this.getAnchoredOrbitDistance(nodeId);
+        input.value = String(current);
+        value.setText(String(current));
+      };
+      sync();
+      keepMenuOpen(controls);
+      input.addEventListener('input', () => {
+        const next = Number(input.value);
+        if (!Number.isFinite(next)) return;
+        this.setAnchoredOrbitDistance(nodeId, next);
         sync();
       });
     });
@@ -6816,16 +7861,48 @@ class GraphFrontierView extends ItemView {
   }
 
   // Manual orbit geometry for linked nodes and attachments.
-  getOrbitRadiusBySpacing(orbitNodeCount, minRadius) {
-    return getOrbitRadiusBySpacing(this.plugin, orbitNodeCount, minRadius);
+  getAnchoredOrbitNodeIds(anchorId) {
+    const orbitPins = this.plugin.data.orbit_pins || {};
+    const ids = [];
+    for (const [orbitNodeId, orbitMeta] of Object.entries(orbitPins)) {
+      if (String(orbitMeta?.anchor_id || '').trim() !== anchorId) continue;
+      if (!this.nodeById.has(orbitNodeId)) continue;
+      ids.push(orbitNodeId);
+    }
+    return ids;
   }
 
-  getOrbitRadiusForAnchor(orbitNodeCount) {
-    return getOrbitRadiusForAnchor(this.plugin, orbitNodeCount);
+  getAnchoredOrbitDistance(anchorId) {
+    const orbitIds = this.getAnchoredOrbitNodeIds(anchorId);
+    if (!orbitIds.length) return DEFAULT_ORBIT_DISTANCE;
+    const orbitPins = this.plugin.data.orbit_pins || {};
+    const stored = orbitIds
+      .map((id) => Number(orbitPins[id]?.distance))
+      .find((val) => Number.isFinite(val));
+    if (stored != null) return Math.round(this.plugin.clampOrbitDistance(stored));
+    const firstRadius = Number(orbitPins[orbitIds[0]]?.radius);
+    if (!Number.isFinite(firstRadius) || firstRadius <= 0) return DEFAULT_ORBIT_DISTANCE;
+    return Math.round(
+      this.plugin.clampOrbitDistance((firstRadius * Math.PI * 2) / Math.max(4, orbitIds.length))
+    );
   }
 
-  recomputeOrbitRadii() {
-    return recomputeOrbitRadiiPhysics(this);
+  setAnchoredOrbitDistance(anchorId, orbitDistance) {
+    if (!this.nodeById.has(anchorId)) return;
+    const clamped = Math.round(this.plugin.clampOrbitDistance(orbitDistance));
+    return recomputeOrbitRadiiPhysics(this, anchorId, clamped);
+  }
+
+  getOrbitRadiusBySpacing(orbitNodeCount, minRadius, orbitDistance) {
+    return getOrbitRadiusBySpacing(this.plugin, orbitNodeCount, minRadius, orbitDistance);
+  }
+
+  getOrbitRadiusForAnchor(orbitNodeCount, orbitDistance) {
+    return getOrbitRadiusForAnchor(this.plugin, orbitNodeCount, orbitDistance);
+  }
+
+  recomputeOrbitRadii(anchorId = null, orbitDistance = null) {
+    return recomputeOrbitRadiiPhysics(this, anchorId, orbitDistance);
   }
 
   async pinLinkedNodesToOrbit(nodeId, options = {}) {
@@ -6842,7 +7919,10 @@ class GraphFrontierView extends ItemView {
     const sortedLinkedNodeIds = linkedNodeIds
       .slice()
       .sort((leftId, rightId) => leftId.localeCompare(rightId));
-    const orbitRadius = this.getOrbitRadiusForAnchor(sortedLinkedNodeIds.length);
+    const orbitDistance = Math.round(
+      this.plugin.clampOrbitDistance(options.orbitDistance ?? this.getAnchoredOrbitDistance(nodeId))
+    );
+    const orbitRadius = this.getOrbitRadiusForAnchor(sortedLinkedNodeIds.length, orbitDistance);
     let orbitPinnedCount = 0;
 
     for (let index = 0; index < sortedLinkedNodeIds.length; index++) {
@@ -6855,6 +7935,7 @@ class GraphFrontierView extends ItemView {
         anchor_id: nodeId,
         radius: orbitRadius,
         angle,
+        distance: orbitDistance,
       });
 
       linkedNode.x = anchorNode.x + Math.cos(angle) * orbitRadius;
@@ -7330,14 +8411,15 @@ class GraphFrontierView extends ItemView {
     }
 
     try {
-      const textareaEl = document.createElement('textarea');
+      const hostDocument = this.contentEl?.ownerDocument || document;
+      const textareaEl = hostDocument.createElement('textarea');
       textareaEl.value = normalizedText;
       textareaEl.setAttribute('readonly', '');
       textareaEl.className = 'graphfrontier-clipboard-input';
-      document.body.appendChild(textareaEl);
+      hostDocument.body.appendChild(textareaEl);
       textareaEl.select();
-      const copied = document.execCommand('copy');
-      document.body.removeChild(textareaEl);
+      const copied = hostDocument.execCommand('copy');
+      hostDocument.body.removeChild(textareaEl);
       return !!copied;
     } catch {
       return false;
@@ -7409,9 +8491,13 @@ class GraphFrontierView extends ItemView {
     for (const linkedNodeId of linkedNodeIds) {
       const linkedNode = this.nodeById.get(linkedNodeId);
       if (!linkedNode) continue;
-      const isAttachment = !!linkedNode.meta?.isAttachment;
-      if (targetKind === 'regular' && isAttachment) continue;
-      if (targetKind === 'attachment' && !isAttachment) continue;
+      const isNonMd =
+        !!linkedNode.meta?.fileType &&
+        linkedNode.meta.fileType !== 'md' &&
+        !linkedNode.meta.subgraph &&
+        !linkedNode.meta.darkEnergy;
+      if (targetKind === 'regular' && isNonMd) continue;
+      if (targetKind === 'attachment' && !isNonMd) continue;
       result.push(linkedNodeId);
     }
     return result;
@@ -7542,6 +8628,8 @@ class GraphFrontierView extends ItemView {
       }
     snapshot.view_state.side_panel_sections = {};
     delete snapshot.view_state.settings_tab;
+    delete snapshot.view_state.layout_order;
+    delete snapshot.code_links;
     return snapshot;
   }
 
@@ -7959,6 +9047,11 @@ class GraphFrontierView extends ItemView {
         if (!bucket) continue;
         for (const node of bucket) {
           if (hasFilter && (!visibleNodeIds || !visibleNodeIds.has(node.id))) continue;
+          if (
+            Math.abs(node.x - world.x) > maxCandidateRadius ||
+            Math.abs(node.y - world.y) > maxCandidateRadius
+          )
+            continue;
           const score = this.getNodeHitScore(node, world, zoom);
           if (score < bestScore) {
             bestScore = score;
@@ -7976,7 +9069,14 @@ class GraphFrontierView extends ItemView {
   getNodeHitScore(node, world, zoom) {
     const dx = node.x - world.x;
     const dy = node.y - world.y;
-    const worldRadius = getNodeWorldRadius(this.getNodeRadius(node), zoom);
+    const cachedStyle =
+      this.appearanceCache && this.appearanceCache.nodes === this.nodes
+        ? this.appearanceCache.nodeStyles?.get(node.id)
+        : null;
+    const baseRadius = cachedStyle
+      ? Math.max(0.2, (3 + Math.log2(node.degree + 2) * 1.4) * cachedStyle.scale * 0.5)
+      : this.getNodeRadius(node);
+    const worldRadius = getNodeWorldRadius(baseRadius, zoom);
     const maxDist = Math.max(1, worldRadius + (node.meta?.subgraph ? 4.2 : 2) / zoom);
     return Math.sqrt(dx * dx + dy * dy) / maxDist;
   }

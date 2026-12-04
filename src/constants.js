@@ -3,14 +3,16 @@ const GRAPHFRONTIER_VIEW_TYPE = 'graphfrontier-view';
 const LOCAL_GRAPHFRONTIER_VIEW_TYPE = 'graphfrontier-local-view';
 const NODE_MULTIPLIER_MIN = 1;
 const NODE_MULTIPLIER_MAX = 20;
+const ORBIT_DISTANCE_MIN = 1;
+const ORBIT_DISTANCE_MAX = 100;
+const DEFAULT_ORBIT_DISTANCE = 48;
 const ZOOM_STEP_FACTOR = 1.12;
 const TWO_PI = Math.PI * 2;
 
 const SETTINGS_TABS = ['groups', 'display', 'physics', 'files'];
-// Earlier releases stored this tab as 'selection' or 'sets'.
-const LEGACY_SETTINGS_TABS = { selection: 'files', sets: 'files' };
 
 const DEFAULT_DATA = {
+  version: '0.9.8',
   active_layout_name: 'data.json',
   pins: {},
   orbit_pins: {},
@@ -27,8 +29,8 @@ const DEFAULT_DATA = {
   dark_energy: [],
   subgraphs: [],
   custom_links: [],
+  code_links: { version: 4, files: {}, edges: [] },
   annotations: [],
-  subgraph_coordinates: 'local-v1',
   subgraph_cameras: {},
   subgraph_filters: {},
   blacklist: [],
@@ -44,9 +46,9 @@ const DEFAULT_DATA = {
     custom_background: false,
     background_color: null,
     hide_orphans: true,
-    hide_attachments: true,
-    include_unlinked_attachments: false,
-    excluded_attachment_extensions: [],
+    file_types: { mode: 'only', extensions: ['md'] },
+    self_links: { mode: 'only', extensions: ['md'] },
+    link_groups: [],
     existing_files_only: true,
     show_only_groups: false,
     search_mode: 'find',
@@ -59,7 +61,6 @@ const DEFAULT_DATA = {
     node_border_width: 0.2,
     node_shape: 1,
     node_color: '#7aa2f7',
-    attachment_node_color: null,
     aura_radius: 0,
     aura_brightness: 22,
     edge_width_scale: 0.43,
@@ -76,7 +77,6 @@ const DEFAULT_DATA = {
     hover_dim_strength: 80,
     hover_highlight_color: null,
     strong_pull_multiplier: 5,
-    orbit_distance: 48,
     base_link_strength: 46,
     link_distance: 24,
     grow_duration: 8,
@@ -85,14 +85,16 @@ const DEFAULT_DATA = {
     pulse_radius: 400,
     pulse_softness: 5,
     pulse_inward: false,
-    physics_steps_per_frame: 3,
+    physics_steps_per_frame: 1,
     wave_speed: 4,
     wave_brightness: 90,
     wave_ring_size: 26,
     repel_strength: 51,
     repel_radius: 265,
+    orphan_contour: false,
+    orphan_push: 5.2,
+    orphan_pushback: 0.31,
     center_strength: 52,
-    damping: 0.18,
     layout_autosave: false,
     export_static_html_path: '',
     export_static_html_mobile_path: '',
@@ -104,6 +106,7 @@ const DEFAULT_DATA = {
     side_panel_sections: {},
     settings_tab: 'groups',
     filter_order: [],
+    layout_order: [],
   },
 };
 
@@ -184,24 +187,176 @@ const HOTKEY_KEY_ALIASES = {
   minus: '-',
 };
 
-function normalizeAttachmentExtensions(value) {
-  return Array.isArray(value)
-    ? [
-        ...new Set(
-          value.filter((ext) => typeof ext === 'string').map((ext) => ext.trim().toLowerCase())
-        ),
-      ]
-    : [];
+const OTHER_FILE_EXTENSION_KEY = '__other__';
+const STANDARD_EXTENSION_RE = /^(?:[a-z][a-z0-9+-]{0,14}|[0-9]{1,2}[a-z][a-z0-9]{0,10})$/u;
+
+function normalizeExtensionKey(ext) {
+  return String(ext || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^\.+/u, '');
+}
+
+function classifyFileExtension(ext) {
+  const clean = normalizeExtensionKey(ext);
+  if (!clean) return '';
+  if (clean === OTHER_FILE_EXTENSION_KEY) return OTHER_FILE_EXTENSION_KEY;
+  return STANDARD_EXTENSION_RE.test(clean) ? clean : OTHER_FILE_EXTENSION_KEY;
+}
+
+function formatExtensionLabel(ext) {
+  const clean = normalizeExtensionKey(ext);
+  if (!clean) return 'No extension';
+  if (clean === OTHER_FILE_EXTENSION_KEY) return 'Other';
+  return '.' + clean;
+}
+
+function buildCopyName(rawName, existingNames, options = {}) {
+  const maxLength =
+    Number.isFinite(options.maxLength) && options.maxLength > 0
+      ? Math.floor(options.maxLength)
+      : 200;
+  const fallback = String(options.fallback || 'Copy').trim() || 'Copy';
+  const extensionSuffix =
+    typeof options.extensionSuffix === 'string' ? options.extensionSuffix : '';
+  const formatCandidate =
+    typeof options.formatCandidate === 'function' ? options.formatCandidate : (value) => value;
+  const existing = new Set(
+    (Array.isArray(existingNames) ? existingNames : [])
+      .filter((entry) => typeof entry === 'string')
+      .map((entry) => entry.toLowerCase())
+  );
+  let base = String(rawName || '').trim();
+  if (extensionSuffix && base.toLowerCase().endsWith(extensionSuffix.toLowerCase())) {
+    base = base.slice(0, base.length - extensionSuffix.length).trimEnd();
+  }
+  const stripped = base.replace(/\s+copy(?:\s+\d+)?$/iu, '').trim() || base || fallback;
+  const budget = Math.max(1, maxLength - extensionSuffix.length);
+  for (let index = 1; index <= existing.size + 2; index += 1) {
+    const suffix = index === 1 ? ' copy' : ` copy ${index}`;
+    const maxStem = Math.max(1, budget - suffix.length);
+    const stem = stripped.slice(0, maxStem).trimEnd() || fallback.slice(0, maxStem) || 'copy';
+    const candidate = formatCandidate(`${stem}${suffix}${extensionSuffix}`);
+    if (!existing.has(String(candidate).toLowerCase())) {
+      return candidate;
+    }
+  }
+  return formatCandidate(
+    `${stripped.slice(0, Math.max(1, budget - 20))}-${Date.now()}${extensionSuffix}`
+  );
+}
+
+function normalizeExtensionList(value) {
+  if (!Array.isArray(value)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const raw of value) {
+    if (typeof raw !== 'string') continue;
+    const clean = classifyFileExtension(raw);
+    if (seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+  }
+  return out;
+}
+
+const normalizeAttachmentExtensions = normalizeExtensionList;
+
+function normalizeFileTypesRule(raw, fallbackExtensions = ['md']) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { mode: 'only', extensions: normalizeExtensionList(fallbackExtensions) };
+  }
+  const mode = raw.mode === 'except' ? 'except' : 'only';
+  const extensions = Array.isArray(raw.extensions)
+    ? normalizeExtensionList(raw.extensions)
+    : normalizeExtensionList(fallbackExtensions);
+  return { mode, extensions };
+}
+
+function normalizeSelfLinksRule(raw, fallbackExtensions = ['md']) {
+  const rule = normalizeFileTypesRule(raw, fallbackExtensions);
+  return raw?.hidden === true ? { ...rule, hidden: true } : rule;
+}
+
+function normalizeLinkGroups(raw, fallbackGroups = []) {
+  const source = Array.isArray(raw) ? raw : Array.isArray(fallbackGroups) ? fallbackGroups : [];
+  const groups = [];
+  for (const item of source) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    if (item.mode === 'except') continue;
+    const extensions = normalizeExtensionList(item.extensions);
+    if (extensions.length === 0) continue;
+    groups.push(item.hidden === true ? { extensions, hidden: true } : { extensions });
+  }
+  return groups;
+}
+
+function isExtensionAllowedByRule(rule, ext) {
+  const cleanExt = classifyFileExtension(ext);
+  if (!rule || typeof rule !== 'object' || Array.isArray(rule)) {
+    return cleanExt === 'md';
+  }
+  const list = Array.isArray(rule.extensions) ? rule.extensions : [];
+  if (rule.mode === 'except') return !list.includes(cleanExt);
+  return list.includes(cleanExt);
+}
+
+function canSelfLinkExtensions(selfLinksRule, srcExt, dstExt) {
+  if (!selfLinksRule || typeof selfLinksRule !== 'object' || Array.isArray(selfLinksRule)) {
+    return false;
+  }
+  if (selfLinksRule.hidden) return false;
+  const cleanSrc = classifyFileExtension(srcExt);
+  const cleanDst = classifyFileExtension(dstExt);
+  if (cleanSrc === OTHER_FILE_EXTENSION_KEY) return false;
+  return cleanSrc === cleanDst && isExtensionAllowedByRule(selfLinksRule, cleanSrc);
+}
+
+function canCrossLinkExtensions(linkGroups, srcExt, dstExt) {
+  if (!Array.isArray(linkGroups) || linkGroups.length === 0) return false;
+  const cleanSrc = classifyFileExtension(srcExt);
+  const cleanDst = classifyFileExtension(dstExt);
+  if (cleanSrc === cleanDst) return false;
+  return linkGroups.some(
+    (group) =>
+      group &&
+      !group.hidden &&
+      Array.isArray(group.extensions) &&
+      group.extensions.includes(cleanSrc) &&
+      group.extensions.includes(cleanDst)
+  );
+}
+
+function canLinkExtensions(linkGroups, srcExt, dstExt, selfLinksRule = null) {
+  return (
+    canSelfLinkExtensions(selfLinksRule, srcExt, dstExt) ||
+    canCrossLinkExtensions(linkGroups, srcExt, dstExt)
+  );
 }
 
 export {
   SETTINGS_TABS,
-  LEGACY_SETTINGS_TABS,
+  OTHER_FILE_EXTENSION_KEY,
+  STANDARD_EXTENSION_RE,
+  classifyFileExtension,
+  formatExtensionLabel,
+  buildCopyName,
+  normalizeExtensionList,
   normalizeAttachmentExtensions,
+  normalizeFileTypesRule,
+  normalizeSelfLinksRule,
+  normalizeLinkGroups,
+  isExtensionAllowedByRule,
+  canSelfLinkExtensions,
+  canCrossLinkExtensions,
+  canLinkExtensions,
   GRAPHFRONTIER_VIEW_TYPE,
   LOCAL_GRAPHFRONTIER_VIEW_TYPE,
   NODE_MULTIPLIER_MIN,
   NODE_MULTIPLIER_MAX,
+  ORBIT_DISTANCE_MIN,
+  ORBIT_DISTANCE_MAX,
+  DEFAULT_ORBIT_DISTANCE,
   ZOOM_STEP_FACTOR,
   TWO_PI,
   DEFAULT_DATA,

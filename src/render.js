@@ -1,5 +1,11 @@
 import { markers } from './link-markers.js';
-import { DEFAULT_DATA, MAX_ZOOM, TWO_PI, ZOOM_STEP_FACTOR } from './constants.js';
+import {
+  DEFAULT_DATA,
+  MAX_ZOOM,
+  OTHER_FILE_EXTENSION_KEY,
+  TWO_PI,
+  ZOOM_STEP_FACTOR,
+} from './constants.js';
 import { DARK_THEME, getLabelAppearance } from './theme.js';
 import { drawAnnotationLabels } from './annotations.js';
 import {
@@ -18,7 +24,7 @@ const DEGREE_RADIUS_LUT = Float64Array.from(
 const LINK_STYLE_KEYS = NODE_VISUAL_SETTINGS.filter((setting) => setting.edges).map(
   ({ key }) => key
 );
-const APPEARANCE_KEYS = NODE_VISUAL_SETTINGS.map(({ key }) => key).concat('attachment_node_color');
+const APPEARANCE_KEYS = NODE_VISUAL_SETTINGS.map(({ key }) => key);
 import { nodeListContains, findNodeList } from './node-lists.js';
 import {
   isWaveActive,
@@ -320,9 +326,17 @@ function drawPulse(view, ctx) {
 }
 
 function getNodeLabelText(node) {
-  if (!node.meta?.isAttachment) return node.label;
+  if (
+    !node.meta ||
+    node.meta.subgraph ||
+    node.meta.darkEnergy ||
+    node.meta.fileType == null ||
+    node.meta.fileType === 'md'
+  ) {
+    return node.label;
+  }
 
-  // The real path preserves extension case and extensionless filenames.
+  // Non-Markdown files display their real filename (preserving extension case and extensionless names).
   const path = String(node.meta.path || node.id || '');
   const filename = path.split('/').pop();
   if (filename) return filename;
@@ -489,17 +503,13 @@ function getPreparedAppearance(view) {
   const labels = data.node_label_sizes;
   const paints = data.painted_edge_colors;
   const defaultFontScale = DEFAULT_DATA.settings.label_font_size / 5;
-  const buildNodeStyle = (individual, group, isAttachment) => {
+  const buildNodeStyle = (individual, group) => {
     const value = (key) =>
       individual?.[key] ?? group?.[key] ?? settings[key] ?? DEFAULT_DATA.settings[key];
     const fontSize =
       plugin.clampNumber(value('label_font_size'), 5, 20, DEFAULT_DATA.settings.label_font_size) /
       5;
-    const color =
-      individual?.node_color ??
-      group?.node_color ??
-      (isAttachment ? settings.attachment_node_color : null) ??
-      value('node_color');
+    const color = individual?.node_color ?? group?.node_color ?? value('node_color');
     const painted = String(individual?.edge_color ?? group?.edge_color ?? '').trim();
     const auraRadius = value('aura_radius') / 10;
     const auraBrightness = value('aura_brightness') / 100;
@@ -544,10 +554,7 @@ function getPreparedAppearance(view) {
     };
   };
   const emptyIndividual = {};
-  const defaultNodeStyle = buildNodeStyle(emptyIndividual, null, false);
-  const defaultAttachmentStyle = settings.attachment_node_color
-    ? buildNodeStyle(emptyIndividual, null, true)
-    : defaultNodeStyle;
+  const defaultNodeStyle = buildNodeStyle(emptyIndividual, null);
 
   const nodeCount = view.nodes.length;
   const nodeStyles = new Map();
@@ -561,14 +568,14 @@ function getPreparedAppearance(view) {
     const hasPaint = !!(paints && paints[node.id]);
     let style;
     if (!group && !hasIndVisual && !hasIndLabel && !hasPaint) {
-      style = node.meta?.isAttachment ? defaultAttachmentStyle : defaultNodeStyle;
+      style = defaultNodeStyle;
     } else {
       const individual = {};
       if (hasIndVisual || hasIndLabel || hasPaint) {
         for (const key of APPEARANCE_KEYS)
           individual[key] = getNodeVisualOverride(plugin, node.id, key);
       }
-      style = buildNodeStyle(individual, group, !!node.meta?.isAttachment);
+      style = buildNodeStyle(individual, group);
       if (hasPaint) {
         const painted = String(
           paints[node.id] ?? individual.edge_color ?? group?.edge_color ?? ''
@@ -670,6 +677,17 @@ function nodeMatchesParsedGroup(meta, parsed, node = null, lists = []) {
   }
   if (parsed.type === 'path') return includesCI(meta.path);
   if (parsed.type === 'file') return includesCI(meta.fileName);
+  if (parsed.type === 'ext') {
+    const cleanNeedle = needle.replace(/^\.+/u, '');
+    const fileType = String(meta.fileType || '').toLowerCase();
+    if (cleanNeedle === 'other') {
+      return fileType === OTHER_FILE_EXTENSION_KEY || fileType === 'other';
+    }
+    if (cleanNeedle === OTHER_FILE_EXTENSION_KEY) {
+      return fileType === OTHER_FILE_EXTENSION_KEY;
+    }
+    return fileType === cleanNeedle;
+  }
   if (parsed.type === 'tag')
     return Array.isArray(meta.tags) && meta.tags.some((tag) => includesCI(tag));
   if (parsed.type === 'section')

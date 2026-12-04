@@ -1,270 +1,185 @@
+![GraphFrontier interactive graph hero animation](docs/media/graphfrontier-hero.gif)
+
 <p align="center">
-  <img src="docs/media/graphfrontier-banner.svg" alt="GraphFrontier animated logo with connected nodes" width="1200">
+  <a href="https://pikiby.github.io/GraphFrontier/demo/">
+    <img src="docs/media/try-live-demo.svg" alt="Open Live Interactive Graph — Try it in your browser" width="490">
+  </a>
 </p>
 
 # GraphFrontier
 
-GraphFrontier is an interactive graph workspace for Obsidian, with its own rendering and physics engine, independent of the built-in Graph View.
+**A visual workspace for all your files — source code, configs, documents, assets, and Markdown notes — automatic like a graph, structured like a diagram.**
 
-Turn connected notes into diagrams you can arrange, style, save, and share. Pin nodes in place, combine selections into named subgraphs, organize them around gravity centers, switch between layouts, and export interactive HTML graphs with note previews.
+Hand-drawn boards go out of date as soon as a workspace grows, while ordinary link graphs shift around so nothing stays in the same place twice. GraphFrontier builds a connected map automatically across all files in your workspace, arranges related modules, topics, and notes into clear regions on its own, and keeps the layout you shape — giving you a stable visual hub for everyday navigation.
 
-Include attachments as ordinary graph nodes, filter them by file type, and apply
-selection actions to multiple nodes at once.
+- **Every file type and cross-format link on one map.** Automatically discovers connections across Markdown notes, source code imports, configuration files, web pages, and documents, while also supporting custom layout links without modifying files on disk. Choose which file types appear, which formats extract internal links, and which cross-type bridges connect them — or open attached web URLs and local folders from notes in one click.
+- **Structure that scales without busywork.** Group and separate areas by file type, folder, tag, or property so new files land where they belong automatically, lock key hubs in place, tuck dense areas into separate sub-views, and switch between saved layouts for different tasks.
+- **Shareable in a single HTML file.** Export any view into a self-contained interactive page with file and note previews that anyone can explore in a browser ([open sample graph](https://pikiby.github.io/GraphFrontier/demo/)).
+- **Controllable by AI agents.** Connect an AI assistant through the built-in local MCP server to search files, organize clusters, style connections, and build layouts on request.
 
-Use it to:
+## Automatic Organization
 
-- Explore connections and discover patterns in your notes
-- Map systems, documentation, and database relationships
-- Build reusable visual layouts for research and presentations
-- Let AI agents search, arrange, and style your graph through the built-in API/MCP
+Instead of dragging every note into place by hand, set **gravity centers** with query rules (`tag:`, `path:`, `name:`, `line:`, `[property]:`, or custom `list:` groups). Matching free nodes naturally stream into clean regions, while optional **Repulsion** pushes unmatched topics away into open space — and fixed pins stay locked while still interacting with the free nodes around them.
 
-[Install](#installation) · [Features](#features) · [Agent access](#api-and-ai-agent-control) · [Documentation](#documentation) · [Support](#support)
+To keep linked clusters cohesive as your graph grows — without rewriting note links — dial up **Strong pull** (`0–20`) on key hubs or entire groups, then tune **Repel strength**, **Link distance**, or **Physics speed** (`1–5`). New notes automatically settle where they belong, and once equilibrium is reached, the simulation goes completely idle with zero jitter.
 
-**Get started:** install GraphFrontier from Obsidian's Community plugins, then run
-**Open GraphFrontier**. [Installation and updates](docs/installation.md).
-
-## New in 0.9.7
-
-- **Smoother large graphs.** Adaptive P3M short-range capping with FIRE steering keeps dense, low-damping pockets calm, and batched node rendering speeds up mid-zoom panning (with zero border calculation when **Node border** is `0`).
-- **Physics & sidebar polish.** Raised minimum **Repel strength** to `3`, kept **Grow** and **Wave** always expanded inside **Effects**, and simplified canvas text labels.
-- **Multi-editor monorepo.** GraphFrontier now also ships packages for Standalone CLI and VS Code / Cursor / Open VSX alongside the Obsidian plugin.
-
-[Read the 0.9.7 release notes](docs/releases/0.9.7.md) · [0.9.6](docs/releases/0.9.6.md) · [0.9.5](docs/releases/0.9.5.md) · [0.9.4](docs/releases/0.9.4.md).
-
-## Local GraphFrontier
-
-Open **Local GraphFrontier** from the command palette, a note's **Open linked view**
-submenu, or a graph node's **Other** submenu. It follows the active note and shows
-its direct neighbors, with independent settings, pins and layout state. Settings
-start hidden; use **Show** to open them. Named layouts and subgraph containers
-remain available in the global graph.
-
-**Sets → Add to search** sets the modifier for adding a node name to search
-(default: **Alt + click**). Name filtering keeps all same-name nodes and their
-connections.
-
-## Features
-
-- On-demand rendering and cached physics/style calculations keep settled graphs idle and restore saved settled layouts.
-- Settings are organized into **Groups**, **Display**, **Physics** and **Sets** tabs.
-- Proportional node sizes, zoom-independent link widths, colors, opacity and directional arrows can be customized globally, by group or by node. Background and grid styling are configurable too.
-- YAML `url` and `path` properties support multiple destinations with readable aliases in quick-open submenus.
-
-<table style="border-collapse: collapse; width: 100%;">
+<table width="100%" style="border-collapse: collapse; width: 100%; table-layout: fixed;">
   <tr style="background-color: transparent;">
-    <td width="50%" valign="top" align="left" style="background-color: transparent; border: none;">
-      <img src="docs/media/pin_node.gif" alt="Pin nodes exactly where you want them" width="100%">
+    <td width="50%" valign="top" align="center" style="background-color: transparent; border: none;">
+      <img src="docs/media/demo-gravity.gif" alt="Gravity centers attract matching groups while repelling unmatched nodes" width="100%">
       <br>
-      <p style="font-size: 1.05em;"><strong>Pin nodes precisely</strong></p>
-      <p>Set coordinates or drag pinned nodes without letting physics move them.</p>
+      <sub><em>Gravity centers: attract matches &amp; repel others</em></sub>
     </td>
-    <td width="50%" valign="top" align="left" style="background-color: transparent; border: none;">
-      <img src="docs/media/pin_node_grid.gif" alt="Pin node to grid demo" width="100%">
+    <td width="50%" valign="top" align="center" style="background-color: transparent; border: none;">
+      <img src="docs/media/demo-strong-pull.gif" alt="Strong pull hubs automatically organizing newly added linked notes into clean connected clusters" width="100%">
       <br>
-      <p style="font-size: 1.05em;"><strong>Pin nodes to the grid</strong></p>
-      <p>Snap nodes to grid points and adjust grid line thickness from 0.1 to 2 CSS pixels.</p>
-    </td>
-  </tr>
-  <tr style="background-color: transparent;">
-    <td width="50%" valign="top" align="left" style="background-color: transparent; border: none;">
-      <img src="docs/media/moving.gif" alt="Move selected nodes together" width="100%">
-      <br>
-      <p style="font-size: 1.05em;"><strong>Move selected nodes together</strong></p>
-      <p>Drag selected nodes together, add areas with Shift box selection, and clear selection with a plain background click.</p>
-    </td>
-    <td width="50%" valign="top" align="left" style="background-color: transparent; border: none;">
-      <img src="docs/media/unpin_linked_grid.gif" alt="Move linked nodes and keep position demo" width="100%">
-      <br>
-      <p style="font-size: 1.05em;"><strong>Arrange and pin linked nodes</strong></p>
-      <p>Unpin linked nodes for physics to rearrange them, then pin the result to the grid.</p>
-    </td>
-  </tr>
-  <tr style="background-color: transparent;">
-    <td width="50%" valign="top" align="left" style="background-color: transparent; border: none;">
-      <img src="docs/media/gravity_nodes.gif" alt="Organize matching notes around gravity nodes" width="100%">
-      <br>
-      <p style="font-size: 1.05em;"><strong>Organize notes with gravity</strong></p>
-      <p>Attract free matching nodes to a movable center using name, tag, path or other queries.</p>
-    </td>
-    <td width="50%" valign="top" align="left" style="background-color: transparent; border: none;">
-      <img src="docs/media/gravity_repulsion.gif" alt="Attract matching nodes and repel the rest" width="100%">
-      <br>
-      <p style="font-size: 1.05em;"><strong>Attract matches, repel others</strong></p>
-      <p>Tune attraction and repulsion separately to pull free matches closer and push nonmatches away.</p>
-    </td>
-  </tr>
-  <tr style="background-color: transparent;">
-    <td width="50%" valign="top" align="left" style="background-color: transparent; border: none;">
-      <img src="docs/media/strong_pull.gif" alt="Boost attraction to a specific node" width="100%">
-      <br>
-      <p style="font-size: 1.05em;"><strong>Boost a node's pull</strong></p>
-      <p>Strengthen forces along existing graph links without changing note links.</p>
-    </td>
-    <td width="50%" valign="top" align="left" style="background-color: transparent; border: none;">
-      <img src="docs/media/layouts.gif" alt="Save and switch between layouts" width="100%">
-      <br>
-      <p style="font-size: 1.05em;"><strong>Save and switch layouts</strong></p>
-      <p>Switch layouts to restore saved positions, pins, settings and camera state.</p>
-    </td>
-  </tr>
-  <tr style="background-color: transparent;">
-    <td width="50%" valign="top" align="left" style="background-color: transparent; border: none;">
-      <img src="docs/media/subgraphs.gif" alt="Combine selected nodes into a named subgraph and open its contents in a separate pane" width="100%">
-      <br>
-      <p style="font-size: 1.05em;"><strong>Group nodes into subgraphs</strong></p>
-      <p>Name a selection and explore its contents in a separate pane with independent positions and camera.</p>
-    </td>
-    <td width="50%" valign="top" align="left" style="background-color: transparent; border: none;">
-      <img src="docs/media/open_url.gif" alt="Open websites, folders, and other vaults from a node's context menu" width="100%">
-      <br>
-      <p style="font-size: 1.05em;"><strong>Open websites, folders, and other vaults</strong></p>
-      <p>Use Open URL or Open path to visit websites, open local folders on desktop, or switch Obsidian vaults.</p>
-    </td>
-  </tr>
-  <tr style="background-color: transparent;">
-    <td width="50%" valign="top" align="left" style="background-color: transparent; border: none;">
-      <img src="docs/media/find.gif" alt="Find mode demo" width="100%">
-      <br>
-      <p style="font-size: 1.05em;"><strong>Find without hiding notes</strong></p>
-      <p>Highlight search matches without hiding the rest of the graph.</p>
-    </td>
-    <td width="50%" valign="top" align="left" style="background-color: transparent; border: none;">
-      <img src="docs/media/filter.gif" alt="Filter mode demo" width="100%">
-      <br>
-      <p style="font-size: 1.05em;"><strong>Focus with query filters</strong></p>
-      <p>Name filters show a node and neighbors; tag and other queries show matches.</p>
-    </td>
-  </tr>
-  <tr style="background-color: transparent;">
-    <td width="50%" valign="top" align="left" style="background-color: transparent; border: none;">
-      <img src="docs/media/blacklist.gif" alt="Control visible notes with blacklists and whitelists" width="100%">
-      <br>
-      <p style="font-size: 1.05em;"><strong>Control which notes appear</strong></p>
-      <p>Exclude matching notes or include only matching notes without changing your notes.</p>
-    </td>
-    <td width="50%" valign="top" align="left" style="background-color: transparent; border: none;">
-      <img src="docs/media/node_visuals.gif" alt="Customize individual node appearance" width="100%">
-      <br>
-      <p style="font-size: 1.05em;"><strong>Customize individual node appearance</strong></p>
-      <p>Adjust colors, sizes, auras and labels for one node or a selection.</p>
-    </td>
-  </tr>
-  <tr style="background-color: transparent;">
-    <td width="50%" valign="top" align="left" style="background-color: transparent; border: none;">
-      <img src="docs/media/paint_links.gif" alt="Paint links demo" width="100%">
-      <br>
-      <p style="font-size: 1.05em;"><strong>Color a node's links</strong></p>
-      <p>Set link color, opacity, width and arrows globally, by group or per node.</p>
-    </td>
-    <td width="50%" valign="top" align="left" style="background-color: transparent; border: none;">
-      <img src="docs/media/hide_edges.gif" alt="Hide links demo" width="100%">
-      <br>
-      <p style="font-size: 1.05em;"><strong>Reduce unwanted link clutter</strong></p>
-      <p>Use solid, dashed or dotted lines without changing the links in your notes.</p>
-    </td>
-  </tr>
-  <tr style="background-color: transparent;">
-    <td width="50%" valign="top" align="left" style="background-color: transparent; border: none;">
-      <img src="docs/media/copy_linked_names.gif" alt="Copy linked names and paths demo" width="100%">
-      <br>
-      <p style="font-size: 1.05em;"><strong>Copy linked names and paths</strong></p>
-      <p>Copy names and paths from a selection or linked nodes. Ctrl+C / Cmd+C copies selected names.</p>
-    </td>
-    <td width="50%" valign="top" align="left" style="background-color: transparent; border: none;">
-      <img src="docs/media/export_html.gif" alt="Export interactive HTML graphs with note previews" width="100%">
-      <br>
-      <p style="font-size: 1.05em;"><strong>Export interactive HTML graphs</strong></p>
-      <p>Export a vault-local HTML graph with note previews; review content and paths before sharing.</p>
+      <sub><em>Strong pull hubs: linked notes self-organize as the graph grows</em></sub>
     </td>
   </tr>
 </table>
 
-## Attachments And Multi-Node Actions
+## All File Types & Automatic Links
 
-Show linked attachments alongside notes, or enable **Show unlinked attachments**
-to include other files in the vault. **Show orphans** still applies. Use the
-**File type:** search field to choose multiple extensions and set an attachment
-node color. These settings are saved with each layout.
+GraphFrontier brings source code, configs, web files, documents, assets, and Markdown notes together on one interactive map. Alongside Markdown and wiki links, it automatically reads static imports and dependencies across codebases (`JS/TS`, `Python`, `Go`, `Rust`, `C/C++`, `Java/Kotlin`, `C#`, `PHP`, `Ruby`, `Shell`, `SQL`), web assets (`HTML`, `CSS/SCSS/LESS`), configs (`JSON`, `YAML`, `TOML`), and text formats (`TXT`, `RST`, `ADOC`), resolving project aliases from manifests such as `tsconfig.json`, `package.json`, `pyproject.toml`, `go.mod`, `Cargo.toml`, and `composer.json` — plus custom layout links without touching files on disk.
 
-Attachments use the same size and physics controls as other nodes. Their labels
-include file extensions. Supported files open in Obsidian; other formats use the
-system's default app where available.
+In the **Files** tab, pick exactly which extensions appear on the canvas (**File types**), toggle same-format link extraction (**File links**), and define **Cross-type link groups** to bridge different file types — such as linking Markdown specs to Python modules and SQL schemas — using the eye toggle or `Alt + click` to solo a layer in place. You can also filter or style formats in queries with `file-type:`, and every saved layout keeps its own file-type and link selection.
 
-Select several nodes to pin, unpin, change compatible visual settings, or copy
-names and paths together. Actions apply to eligible selected nodes; actions that
-require a single node remain separate.
+<table width="100%" style="border-collapse: collapse; width: 100%; table-layout: fixed;">
+  <tr style="background-color: transparent;">
+    <td width="50%" valign="top" align="center" style="background-color: transparent; border: none;">
+      <img src="docs/media/demo-file-types.gif" alt="Toggling file extensions in File types so Python and SQL nodes appear with automatic links" width="100%">
+      <br>
+      <sub><em>File types: toggle extensions on &amp; off with automatic code links</em></sub>
+    </td>
+    <td width="50%" valign="top" align="center" style="background-color: transparent; border: none;">
+      <img src="docs/media/demo-link-groups.gif" alt="Using Cross-type link groups to toggle and solo links between Markdown, Python, SQL, and codebase files" width="100%">
+      <br>
+      <sub><em>Cross-type link groups: toggle or Alt + click bridges between formats</em></sub>
+    </td>
+  </tr>
+</table>
 
-## Groups And Node Lists
+## Saved Layouts, Groups & Filtering
 
-Style matching nodes with group rules. Groups change color by default; the sliders
-icon opens additional controls for size, aura, labels, link color and Strong pull.
-Individual node settings take priority over group settings. Use the eye to hide a group,
-or Alt-click it to solo; choose **Hide** to retain physical influence or **Exclude**
-to remove hidden nodes from physics.
+One workspace rarely needs just one map. Save any view as a named **Layout**, drag rows to keep your main maps on top, and switch between completely different views of the same workspace in one click — each layout preserves its own visible slice, group colors, positions, pins, physics rules, and camera state.
 
-Create node lists in **Sets → Custom lists** in the side panel, edit members in
-**Settings -> GraphFrontier -> Node lists**, or use **Add to list** on selected nodes. Use `list:<id>` as a group filter. Lists define
-membership; groups define appearance. External scripts can update membership
-through the API/MCP without editing your notes.
+Use **Groups** (`tag:`, `path:`, `name:`, `line:`, `[property]:`, or custom `list:` groups) and **Filters** (`Exclude` / `Include only`) to carve out the exact slice of files you want on screen — hiding noisy folders, soloing a single group with `Alt + click`, or keeping only grouped files visible without touching a single file on disk.
 
-## Undo And Backups
+<table width="100%" style="border-collapse: collapse; width: 100%; table-layout: fixed;">
+  <tr style="background-color: transparent;">
+    <td width="50%" valign="top" align="center" style="background-color: transparent; border: none;">
+      <img src="docs/media/demo-layouts.gif" alt="Switching between saved named layouts in one click, restoring groups, positions, grid, and settings" width="100%">
+      <br>
+      <sub><em>Saved layouts: switch complete workspace maps in one click</em></sub>
+    </td>
+    <td width="50%" valign="top" align="center" style="background-color: transparent; border: none;">
+      <img src="docs/media/demo-group-filtering.gif" alt="Soloing a group with Alt+click in Exclude mode and restoring all groups" width="100%">
+      <br>
+      <sub><em>Groups &amp; filtering: solo any topic with Alt + click</em></sub>
+    </td>
+  </tr>
+</table>
 
-Undo manual moves and pin actions with **Ctrl/Cmd+Z** or the **↶** button next to
-Hide/Show at the top of the side panel. Redo with **Ctrl+Y**, **Ctrl/Cmd+Shift+Z** or **↷**;
-the buttons are grey when there is nothing to undo or redo. Physics movement, colors and other settings are not part of
-this history. See [undo and redo](docs/hotkeys.md#undo-and-redo-in-the-graph).
+## Manual Structure & Layout Control
 
-Automatic backups keep one current copy of layouts, lists and preferences outside
-the plugin folder. Configure the location, disable automatic backups or restore a
-copy in **Settings -> GraphFrontier -> Backups**. Access tokens are excluded.
-Existing copies are protected after reinstallation, and a temporary recovery copy
-protects against interrupted writes. This does not replace backing up your vault.
+Lock down the parts of your map that should never drift. Select and drag groups of files together, fix individual anchors at exact coordinates, or snap an entire selection onto the background grid in one step — pinned nodes stay where you put them while still guiding the free nodes around them.
 
-## API And AI-Agent Control
+For hub-and-spoke topics, arrange every neighbor of a node at once: pull linked files into a clean orbital ring that moves together with its center, or briefly release them so physics untangles connections in a new spot before pinning the result back to the grid. Every manual move and pin step supports **Undo / Redo** (`Ctrl/Cmd+Z`).
 
-GraphFrontier's built-in MCP lets an external AI agent search and work with the
-open graph, arrange notes, manage subgraphs, change visual settings, and save or export layouts.
-It uses the plugin's existing graph operations; it is not a separate chat or
-model service.
+<table width="100%" style="border-collapse: collapse; width: 100%; table-layout: fixed;">
+  <tr style="background-color: transparent;">
+    <td width="50%" valign="top" align="center" style="background-color: transparent; border: none;">
+      <img src="docs/media/demo-manual-grid.gif" alt="Batch selection, group move, and snapping pinned nodes to the grid" width="100%">
+      <br>
+      <sub><em>Batch move &amp; grid snapping</em></sub>
+    </td>
+    <td width="50%" valign="top" align="center" style="background-color: transparent; border: none;">
+      <img src="docs/media/demo-manual-orbit.gif" alt="Pinning linked nodes to orbit, releasing them with physics, and snapping to grid" width="100%">
+      <br>
+      <sub><em>Orbit rings, unpinning &amp; linked grid arrangement</em></sub>
+    </td>
+  </tr>
+</table>
 
-### From A Request To A Saved Layout
+## Multi-Scale Focus: Subgraphs, Local Graph & Search
 
-In this example, an agent worked in `GraphFrontier-Demo`: it showed two tag
-groups around matching gravity centers, placed green on the left and blue on
-the right, added soft color auras, and saved the result as **Twin Stars**.
+Fold dense clusters into hollow **Subgraph** containers (**Combine into subgraph** or **Combine linked**), then double-click or choose **Open subgraph in pane** to work inside independent split views with their own coordinates, physics, and camera without rearranging the main map — or keep **Local GraphFrontier** beside your editor to automatically track the immediate neighborhood of whichever active note you open.
 
-<p align="center">
-  <img src="docs/media/mcp-request.png" alt="Request to arrange green and blue tag groups around matching gravity nodes and save Twin Stars" width="900">
-</p>
-<p align="center"><em>The request: arrange two groups around gravity centers and save a new layout.</em></p>
+Trace connections on the spot directly on the main canvas using `Alt + click` or search queries (`name:`, `tag:`, `path:`, `line:`, `[property]:`, or `list:`) together with **Show connections**. Use **Find** to spotlight matches and neighbors while preserving spatial context, or switch to **Filter** to temporarily isolate only that branch and its links without modifying layout filters.
 
-<p align="center">
-  <img src="docs/media/mcp-result.png" alt="Twin Stars layout with green and blue groups arranged around gravity centers with soft color auras" width="900">
-</p>
-<p align="center"><em>The saved Twin Stars layout, with green on the left, blue on the right, and other groups hidden.</em></p>
+<table width="100%" style="border-collapse: collapse; width: 100%; table-layout: fixed;">
+  <tr style="background-color: transparent;">
+    <td width="50%" valign="top" align="center" style="background-color: transparent; border: none;">
+      <img src="docs/media/demo-focus-subgraphs-local.gif" alt="Folding nodes into a Subgraph, opening its split pane, and Local Graph following the active note" width="100%">
+      <br>
+      <sub><em>Subgraphs (fold &amp; open in pane) &amp; Local Graph following the active note</em></sub>
+    </td>
+    <td width="50%" valign="top" align="center" style="background-color: transparent; border: none;">
+      <img src="docs/media/demo-focus-search.gif" alt="Find and Filter modes with Alt+click and Show connections isolating branches on the canvas" width="100%">
+      <br>
+      <sub><em>Search + Show connections: Find in context &amp; Filter to isolate</em></sub>
+    </td>
+  </tr>
+</table>
 
-An MCP-capable agent can:
+## Visual Styling & Customization
 
-- Search and filter notes, and work with groups, blacklists and whitelists.
-- Arrange and pin nodes, tune physics, and create or position gravity centers.
-- Create and rename subgraphs, open their panes, or ungroup their members.
-- Change global, group or individual visual settings, including colors, sizes and auras.
-- Create node lists and update membership to drive group styles.
-- Create and switch layouts, make backups, and export interactive HTML graphs.
+Every visual choice in GraphFrontier follows a clear three-level cascade — **Global Display defaults → Group rules → Individual or multi-node overrides** — so you never have to style nodes one by one unless you want to. Set a baseline theme once in the **Display** tab, override sections by file type, folder, tag, or query rule in **Groups**, and fine-tune standout hubs or selected batches from the context menu (with one-click reset back to inherited defaults); every visual setting stays saved per layout without touching files on disk.
 
-### Connect A Client
+- **Canvas, background & grid (global):** enable **Custom background** with a live **Background color** picker, toggle the background grid (**Show grid**), and adjust **Grid step** (`5–50`), **Grid color**, **Grid opacity**, and **Grid thickness** (`0.1–2`).
+- **Focus & hover behavior (global, group & node):** optionally **Dim low-degree nodes**, set **Hover color** globally, and control **Hover dimming** (`0–100%`) per layout, group, or individual node.
+- **Nodes, shapes & auras (global, group & node):** configure **Node color**, **Node size** (`0.1–2`), 7 **Shapes** (`Circle`, `Triangle`, `Square`, `Pentagon`, `Hexagon`, `Heptagon`, `Octagon`), and global auto-contrast **Node border** (`0–2`), plus **Color aura** radius and **Aura brightness** per group, individual node, or multi-node selection.
+- **Labels (global, group & node):** control how far labels remain readable when zooming out (**Text zoom**) and base label size (**Text size**, `5–20`).
+- **Links & directional arrows (global, group & node):** customize **Link color**, **Link opacity**, pixel-crisp **Link width** (`0.1–5`), **Link style** (`Solid`, `Dashed`, `Dotted`), **Show arrows**, 8 **Arrow styles** (chevron, filled/outline triangles, diamonds, circles, or bar), **Arrow size** (`0.5–3`), **Scale arrows with nodes**, and **Reverse arrows**, or clear overrides anytime with **Reset visual settings**.
 
-1. Open the target vault in desktop Obsidian (GraphFrontier MCP is on by default in **Sets → MCP**).
-2. Ask your agent to connect using the local URL written to `.obsidian/plugins/graphfrontier/mcp.json` ([connection instructions](docs/mcp.md#connect-a-client)). No Obsidian CLI, separate Node.js install, or manual port/token entry is needed.
-3. Open a graph and ask the agent to identify the vault before making changes.
+<table width="100%" style="border-collapse: collapse; width: 100%; table-layout: fixed;">
+  <tr style="background-color: transparent;">
+    <td width="50%" valign="top" align="center" style="background-color: transparent; border: none;">
+      <img src="docs/media/demo-visual-global.gif" alt="Global Display styling: grid, dashed links and arrow markers, and custom background color" width="100%">
+      <br>
+      <sub><em>Global canvas: grid, link patterns &amp; arrows, and custom background</em></sub>
+    </td>
+    <td width="50%" valign="top" align="center" style="background-color: transparent; border: none;">
+      <img src="docs/media/demo-visual-hierarchy.gif" alt="Three-level styling: group visual overrides, individual node shape/color, and per-node link styling" width="100%">
+      <br>
+      <sub><em>Groups &amp; overrides: style groups, single nodes, and their links</em></sub>
+    </td>
+  </tr>
+</table>
 
-### Safety And Current Limits
+## AI-Agent Control via Local MCP
 
-MCP is desktop-only and binds strictly to `127.0.0.1` with a generated per-vault secret URL in `mcp.json`.
-Only connect trusted clients: they can change layouts and export note content,
-and data returned to the client may be sent to its AI provider. GraphFrontier
-includes no built-in model or AI subscription. See the [full tool and API
-reference](docs/mcp.md#tools-and-internal-api) for details.
+GraphFrontier includes a built-in local Streamable HTTP MCP server (`127.0.0.1`, 38 tools) so AI assistants and external scripts can inspect and orchestrate your graph programmatically. Agents never modify or delete your source code, configs, or Markdown files on disk — instead, they create and manage graph layouts, backups, custom node lists, canvas annotations, custom bridges, and standalone interactive HTML exports alongside your own file tools.
+
+One of the strongest workflows is driving appearance and layout from **Custom node lists** (`list:<id>`). Lists are stored separately from files and shared across layouts: bind a group rule once (`color`, `shape`, `aura`, link styles, `Strong pull`, or a matching **Gravity center**), then let an agent or script add, remove, or move files between lists such as `list:mcp-critical` or `list:mcp-review` as code analysis or tasks evolve — transforming the map into a live architectural dashboard with zero noisy edits to your repository.
+
+- **Build & manage graph artifacts:** create, load, save, and delete named layouts, take or restore backups before experiments, add canvas annotations and custom links, and export full or filtered views as self-contained interactive HTML pages.
+- **Inspect codebases & configure everything:** paginate nodes and links, query matching files (`file-type:`, `tag:`, `path:`, `list:`, `[property]:`), inspect lazy code/config dependency graphs and symbols, and update global settings (`Display`, `Physics`, `File types`, `File links`, `Cross-type link groups`) or per-node visual overrides with strict schema validation.
+- **Arrange, focus & isolate:** pin nodes (exact, grid, or orbit), create or move gravity centers, fold branches into split subgraphs, focus selection/camera, and switch filters with state-token concurrency protection (strictly local to `127.0.0.1` with a generated secret URL; see [setup & full MCP reference](docs/mcp.md#tools-and-internal-api)).
+
+<table width="100%" style="border-collapse: collapse; width: 100%; table-layout: fixed;">
+  <tr style="background-color: transparent;">
+    <td width="50%" valign="top" align="center" style="background-color: transparent; border: none;">
+      <img src="docs/media/demo-mcp-build.gif" alt="AI agent styling project layers, adding gravity centers, highlights, annotations, and saving a new layout via MCP" width="100%">
+      <br>
+      <sub><em>Agent-built map: groups, gravity, annotations, custom link &amp; saved layout</em></sub>
+    </td>
+    <td width="50%" valign="top" align="center" style="background-color: transparent; border: none;">
+      <img src="docs/media/demo-mcp-lists.gif" alt="MCP custom lists acting as live visual layers, reclassifying nodes on the canvas, isolating groups, and exporting HTML" width="100%">
+      <br>
+      <sub><em>Custom lists as live layers: reassign modules, isolate &amp; export HTML</em></sub>
+    </td>
+  </tr>
+</table>
+
+## More Features & Utilities
+
+- **Copy names, paths & neighbor lists:** copy node titles, workspace-relative paths, or full system root paths for one node or a multi-node selection (`Ctrl/Cmd+C` copies selected names), or copy sorted **linked names** and **linked paths** ready to paste into AI prompts or docs.
+- **Open files, web URLs & external folders:** open files in the same tab, a new window, the OS default application, or the system file manager; attach one or more `url` and `path` frontmatter properties (with readable aliases and quick **Add URL or path** editing) to launch websites, local directories, or other workspaces in one click.
+- **Canvas annotations:** place, drag, resize, and recolor free-standing text labels directly on the canvas to title regions or annotate flows without touching your source files.
+- **Standalone HTML export & previews:** export the whole view or a chosen subset into a single self-contained interactive HTML file with built-in note/code previews and configurable physics, settings, layout switching, and browser-side layout saving.
+- **Presentation effects (`Grow` & `Wave`):** animate maps unfolding outward over `1–60` seconds with **Grow**, or pulse visual ripples and physical waves across neighbors with configurable depth, speed, brightness, ring size, and inward/outward direction via **Wave**.
+- **Backups, hotkeys & touch gestures:** automatic and manual layout backups with safe restore to the existing or a new layout, 25+ cursor-targeted commands and custom in-graph hotkeys with **Undo / Redo**, plus mobile pinch-zoom, long-press creation, and dedicated mobile export paths.
 
 ## Installation
 
@@ -290,15 +205,15 @@ See the [installation guide](docs/installation.md) for source builds and trouble
 
 - Obsidian 1.12.7 or newer; graph works on desktop and mobile. Tested on Android 11 hardware and an Android 15 emulator with Obsidian 1.14.4; iOS is unverified, and touch box selection is unavailable.
 - External-file navigation is desktop-only.
-- GraphFrontier reads vault notes and metadata to build the graph; copy actions write to the clipboard.
-- HTML export stays inside the vault and can include note contents and paths; inspect exports before sharing.
+- GraphFrontier reads vault notes and metadata to build the graph; when non-Markdown file links are enabled, it also lazily reads active text and code files inside the vault through Obsidian's file cache. Copy actions write to the clipboard.
+- When enabled, the built-in MCP server listens locally on `127.0.0.1` (`localhost`) only; HTML export stays inside the vault and can include note contents and paths (inspect exports before sharing).
 - Large-graph performance depends on graph size, enabled effects and device.
 
 ## Documentation
 
 - **Getting started:** [Installation](docs/installation.md), [Usage](docs/usage.md), [Settings](docs/settings.md).
 - **Advanced:** [Hotkeys and commands](docs/hotkeys.md), [Physics model](docs/physics.md), [Local API and embedded MCP](docs/mcp.md), [Development and project structure](docs/development.md).
-- **Help:** [Troubleshooting](docs/troubleshooting.md), [Current release notes](docs/releases/0.9.4.md), [release history](docs/releases/).
+- **Help:** [Troubleshooting](docs/troubleshooting.md), [Current release notes](docs/releases/0.9.8.md), [release history](docs/releases/).
 
 ## Support
 
@@ -310,4 +225,4 @@ I would be grateful for your support, ideas and bug reports.
 
 ## License
 
-MIT. See `LICENSE`.
+Elastic License 2.0 (`Elastic-2.0`). See `LICENSE`. The GraphFrontier name, logos, banners, and icons are reserved; see `TRADEMARKS.md`.

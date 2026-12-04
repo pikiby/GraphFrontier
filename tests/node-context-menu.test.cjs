@@ -189,6 +189,58 @@ test('all general linked pin modes and unpin include notes and attachments', asy
   }
 });
 
+test('Orbit distance slider appears directly under Pin linked only while this node has orbit links and scopes to that node', async (t) => {
+  const { node, view, plugin } = setup(t);
+  const childA = { id: 'linked.md', x: 10, y: 20, meta: { isAttachment: false } };
+  const childB = { id: 'image.png', x: 30, y: 40, meta: { isAttachment: true } };
+  const otherAnchor = { id: 'other-anchor.md', x: 100, y: 0, meta: { isAttachment: false } };
+  const otherChild = { id: 'other-child.md', x: 130, y: 0, meta: { isAttachment: false } };
+  view.nodes = [node, childA, childB, otherAnchor, otherChild];
+  view.nodeById = new Map(view.nodes.map((entry) => [entry.id, entry]));
+  view.neighborsById = new Map([
+    [node.id, new Set([childA.id, childB.id])],
+    [otherAnchor.id, new Set([otherChild.id])],
+  ]);
+  view.kickLayoutSearch = () => {};
+  plugin.removeOrbitPin(node.id);
+
+  // Absent when node has no anchored orbit children.
+  const beforeMenu = buildNodeContextMenu(view, node, 10, 20);
+  const before = item(beforeMenu, 'Pin linked').submenu;
+  assert.equal(item(beforeMenu, 'Orbit distance'), undefined);
+  assert.equal(item(before, 'Orbit distance'), undefined);
+
+  await view.pinLinkedNodesToOrbit(otherAnchor.id);
+  const otherInitialRadius = plugin.getOrbitPin(otherChild.id).radius;
+
+  // Clicking Pin linked nodes to orbit shows the Orbit distance slider directly under Pin linked.
+  await item(before, 'Pin linked nodes to orbit').callback();
+  const afterMenu = buildNodeContextMenu(view, node, 10, 20);
+  const after = item(afterMenu, 'Pin linked').submenu;
+  assert.equal(item(after, 'Orbit distance'), undefined);
+  const sliderItem = item(afterMenu, 'Orbit distance');
+  assert.ok(sliderItem);
+  assert.equal(
+    titles(afterMenu).indexOf('Orbit distance'),
+    titles(afterMenu).indexOf('Pin linked') + 1
+  );
+  const [input, value] = sliderItem.dom.children[0].children;
+  assert.deepEqual([input.min, input.max, input.value, value.text], ['1', '100', '48', '48']);
+
+  input.value = '90';
+  input.events.input();
+  assert.equal(value.text, '90');
+  assert.equal(plugin.getOrbitPin(childA.id).distance, 90);
+  assert.ok(plugin.getOrbitPin(childA.id).radius > otherInitialRadius);
+  assert.equal(plugin.getOrbitPin(otherChild.id).radius, otherInitialRadius);
+
+  // Removed again after unpinning this node's linked nodes.
+  await item(after, 'Unpin linked nodes').callback();
+  const clearedMenu = buildNodeContextMenu(view, node, 10, 20);
+  assert.equal(item(clearedMenu, 'Orbit distance'), undefined);
+  assert.equal(item(item(clearedMenu, 'Pin linked').submenu, 'Orbit distance'), undefined);
+});
+
 test('inapplicable YAML and unpin actions are absent, not disabled', (t) => {
   const { app, view, node, plugin } = setup(t);
   app.metadataCache.getFileCache = () => ({ frontmatter: { path: ' ', url: null } });
@@ -297,11 +349,11 @@ test('local GraphFrontier action passes the menu note, not the active note, to o
   ]);
 });
 
-test('local GraphFrontier action is absent for missing and non-Markdown files', (t) => {
+test('local GraphFrontier action is available for any existing file and absent for missing files', (t) => {
   const { app, view, node, file } = setup(t);
   file.extension = 'pdf';
   let other = item(buildNodeContextMenu(view, node, 10, 20), 'Other').submenu;
-  assert.equal(item(other, 'Open local GraphFrontier'), undefined);
+  assert.ok(item(other, 'Open local GraphFrontier'));
   assert.equal(item(other, 'Show local graph'), undefined);
   app.vault.getAbstractFileByPath = () => null;
   other = item(buildNodeContextMenu(view, node, 10, 20), 'Other').submenu;
@@ -310,6 +362,7 @@ test('local GraphFrontier action is absent for missing and non-Markdown files', 
   app.vault.getAbstractFileByPath = () => file;
   other = item(buildNodeContextMenu(view, node, 10, 20), 'Other').submenu;
   assert.ok(item(other, 'Open local GraphFrontier'));
+  assert.ok(item(other, 'Show local graph'));
 });
 
 test('local GraphFrontier action keeps the snapshot guard on stale graph state', async (t) => {

@@ -60,9 +60,16 @@ test(
         Object.assign(window.view, {
           contentEl: { ownerDocument: document, win: window },
           plugin: {
-            data: { settings: { excluded_attachment_extensions: [] } },
+            data: {
+              settings: {
+                file_types: { mode: 'except', extensions: [] },
+                self_links: { mode: 'only', extensions: ['md'] },
+                link_groups: [],
+              },
+            },
             schedulePersist() {},
-            getAttachmentExtensionInventory: () => [
+            needsCodeLinkIndex: () => false,
+            getFileExtensionInventory: () => [
               ['png', 8],
               ['pdf', 2],
               ['', 1],
@@ -71,9 +78,7 @@ test(
           applyRefreshMode() {},
           registerDomEvent: (el, name, handler) => el.addEventListener(name, handler),
         });
-        window.view.buildAttachmentFileTypesControl(
-          document.querySelector('.graphfrontier-sidepanel')
-        );
+        window.view.buildFileTypesControl(document.querySelector('.graphfrontier-sidepanel'));
       });
       const input = page.locator('.graphfrontier-file-types-search input');
       await input.focus();
@@ -123,7 +128,7 @@ test(
           checked: window.view.inputSuggestMenu.selectableEntries.map(
             (entry) => entry.checkbox?.checked
           ),
-          excluded: window.view.plugin.data.settings.excluded_attachment_extensions,
+          rule: window.view.plugin.data.settings.file_types,
         }));
       // HTMLElement.click performs the browser's activation/default-action sequence,
       // unlike dispatchEvent mocks that miss canceled checkbox-state rollback.
@@ -133,13 +138,13 @@ test(
         .evaluate((el) => el.click());
       let state = await checkboxState();
       assert.equal(state.checked[0], false);
-      assert.deepEqual(state.excluded, ['png']);
-      assert.equal(await input.inputValue(), '.pdf, No extension');
+      assert.deepEqual(state.rule, { mode: 'except', extensions: ['png'] });
+      assert.equal(await input.inputValue(), '');
       assert.equal(await page.locator('input[type=checkbox]').count(), 3);
       await page.locator('input[type=checkbox]').first().click();
       state = await checkboxState();
       assert.equal(state.checked[0], true);
-      assert.deepEqual(state.excluded, []);
+      assert.deepEqual(state.rule, { mode: 'except', extensions: [] });
       assert.equal(await input.evaluate((el) => document.activeElement === el), true);
       await page
         .locator('input[type=checkbox]')
@@ -147,12 +152,12 @@ test(
         .evaluate((el) => el.click());
       state = await checkboxState();
       assert.equal(state.checked[2], false);
-      assert.deepEqual(state.excluded, ['']);
+      assert.deepEqual(state.rule, { mode: 'except', extensions: [''] });
       await input.press('ArrowDown');
       await input.press('Enter');
       state = await checkboxState();
       assert.equal(state.checked[1], false);
-      assert.deepEqual(state.excluded, ['', 'pdf']);
+      assert.deepEqual(state.rule, { mode: 'except', extensions: ['pdf', ''] });
       await input.pressSequentially('.PnG');
       assert.equal(
         await input.inputValue(),
@@ -206,13 +211,31 @@ test(
       await input.pressSequentially('pdf');
       assert.equal(await input.inputValue(), 'pdf');
       assert.equal(await page.locator('input[type=checkbox]').count(), 1);
-      await page.getByRole('button', { name: 'All', exact: true }).click();
-      assert.deepEqual((await checkboxState()).excluded, ['']);
-      assert.equal(await input.inputValue(), '.png, .pdf');
+      await page.getByRole('button', { name: 'Only matching', exact: true }).click();
+      assert.deepEqual((await checkboxState()).rule, { mode: 'only', extensions: ['pdf'] });
+      assert.equal(await input.inputValue(), 'pdf');
+      await page.getByRole('button', { name: 'Clear all', exact: true }).click();
+      assert.deepEqual((await checkboxState()).rule, { mode: 'only', extensions: [] });
       assert.equal(await page.locator('input[type=checkbox]').count(), 1);
       await page.getByRole('button', { name: 'Clear file type search' }).click();
       assert.equal(await input.inputValue(), '');
-      assert.deepEqual((await checkboxState()).excluded, ['']);
+      await page.locator('.graphfrontier-input-menu-check-item').first().hover();
+      assert.equal(
+        await page.locator('.graphfrontier-input-menu-only').first().isVisible(),
+        true,
+        'hover reveals per-row Only button'
+      );
+      await page.locator('.graphfrontier-input-menu-only').first().click();
+      assert.deepEqual((await checkboxState()).rule, { mode: 'only', extensions: ['png'] });
+      await page
+        .locator('input[type=checkbox]')
+        .nth(1)
+        .click({ modifiers: ['Alt'] });
+      assert.deepEqual(
+        (await checkboxState()).rule,
+        { mode: 'only', extensions: ['pdf'] },
+        'Alt-click directly on a checkbox selects only that extension without toggling'
+      );
 
       await input.pressSequentially('pdf');
       await input.evaluate((el) => el.setSelectionRange(0, 0));
@@ -229,7 +252,7 @@ test(
       await input.press('Escape');
       await page.setViewportSize({ width: 390, height: 800 });
       await page.evaluate(() => {
-        window.view.plugin.getAttachmentExtensionInventory = () =>
+        window.view.plugin.getFileExtensionInventory = () =>
           Array.from({ length: 40 }, (_, i) => ['format' + i, i + 1]);
         const panel = document.querySelector('.graphfrontier-sidepanel');
         panel.style.position = 'fixed';

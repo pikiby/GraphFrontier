@@ -398,24 +398,11 @@ test('base color, groups and individual color have explicit priority; invalid co
   plugin.setNodeVisualSetting('a', 'node_color', '#abcdef');
   plugin.setNodeVisualSetting('a', 'node_color', 'invalid');
   assert.equal(getNodeColor(plugin, node, '#112233'), '#abcdef');
-  const attachment = { id: 'attachment.pdf', meta: { isAttachment: true } };
-  assert.equal(plugin.getSettings().attachment_node_color, null);
-  assert.equal(getNodeColor(plugin, attachment), '#445566');
-  plugin.data.settings.attachment_node_color = '#654321';
-  assert.equal(getNodeColor(plugin, attachment), '#654321');
-  assert.equal(getNodeColor(plugin, { id: 'other.md' }), '#445566');
-  assert.equal(getNodeColor(plugin, attachment, '#112233'), '#112233');
-  plugin.setNodeVisualSetting(attachment.id, 'node_color', '#abcdef');
-  assert.equal(getNodeColor(plugin, attachment, '#112233'), '#abcdef');
-  for (const value of [null, '#123456', 'invalid']) {
-    const normalized = plugin.normalizeData({
-      settings: { attachment_node_color: value },
-      saved_layout_settings: { attachment_node_color: value },
-    });
-    const expected = value === 'invalid' ? null : value;
-    assert.equal(normalized.settings.attachment_node_color, expected);
-    assert.equal(normalized.saved_layout_settings.attachment_node_color, expected);
-  }
+  const nonMd = { id: 'script.py', meta: { fileType: 'py' } };
+  assert.equal(getNodeColor(plugin, nonMd), '#445566');
+  assert.equal(getNodeColor(plugin, nonMd, '#112233'), '#112233');
+  plugin.setNodeVisualSetting(nonMd.id, 'node_color', '#abcdef');
+  assert.equal(getNodeColor(plugin, nonMd, '#112233'), '#abcdef');
 });
 
 test('size supports two and gravity menus omit inapplicable controls', (t) => {
